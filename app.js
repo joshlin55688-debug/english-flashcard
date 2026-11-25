@@ -667,6 +667,8 @@ function renderVocab() {
 restoreDailyLimits();
 initFlashcard();
 renderVocab();
+// 從 Obsidian 弱點清單點「一鍵複習」進來：直接開始弱點字複習
+if (/[?&]review=weak(?:[&=]|$)/.test(location.search)) { try { obsReviewWeak(); } catch(e){} }
 
 // ===================== FIREBASE SYNC =====================
 // ⚠️ 請先到 https://console.firebase.google.com 建立專案，填入下方設定後才能啟用同步
@@ -910,12 +912,30 @@ function obsDashboardMd(){
 }
 function obsWeaknessMd(){
   const list = obsWeakness(100);
-  let md = `---\ntags: [英文閃卡, 弱點清單]\n---\n# 🔥 弱點清單（更新：${getDateStr()}）\n\n> 最常答錯／標「不熟」的字，點進去看反向連結。\n\n`;
+  const reviewLink = 'https://joshlin55688-debug.github.io/english-flashcard/flashcard_system.html?review=weak';
+  let md = `---\ntags: [英文閃卡, 弱點清單]\n---\n# 🔥 弱點清單（更新：${getDateStr()}）\n\n> 最常答錯／標「不熟」的字，點進去看反向連結。\n\n**[▶️ 一鍵複習這些弱點字](${reviewLink})**\n\n`;
   if (!list.length) return md + '_目前沒有明顯弱點，繼續保持！_\n';
   return md + list.map(x=>{
     const lv = x.w.topic.replace('level','');
     return `- [[Level ${lv} ${OBS_LV[lv]}#${x.w.w}|${x.w.w}]] \`${x.w.ph}\` — ${x.w.zh}（失誤 ${x.s.lapses||0} 次，難度 ${x.s.difficulty.toFixed(1)}）`;
   }).join('\n') + '\n';
+}
+
+// 一鍵把弱點字加入今日複習：設為立即到期，並馬上開始一輪只含弱點字的閃卡
+function obsReviewWeak(){
+  const list = obsWeakness(100);
+  if (!list.length){ try{ obsStatus('🎉 目前沒有明顯弱點，繼續保持！','ok'); }catch(e){} return 0; }
+  const now = Date.now();
+  list.forEach(x=>{ if (STATE[x.w.id]) STATE[x.w.id].due = now - 1000; });
+  try { saveState(); } catch(e){}
+  FC.deck = list.map(x=>x.w);
+  FC.idx = 0; FC.flipped = false; FC.hardCards = []; FC.reviewed = new Set(); FC.undo = null;
+  document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));
+  document.querySelectorAll('.nav-tab').forEach(t=>t.classList.remove('active'));
+  document.getElementById('sec-flashcard').classList.add('active');
+  const tab = document.querySelector('.nav-tab[onclick*="flashcard"]'); if (tab) tab.classList.add('active');
+  renderFC();
+  return list.length;
 }
 
 function obsStatus(msg, cls){ const el=document.getElementById('obs-status'); el.className='obs-status '+(cls||''); el.textContent=msg; }
