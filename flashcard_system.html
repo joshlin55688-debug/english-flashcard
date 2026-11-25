@@ -197,6 +197,21 @@
   .auth-setup code { background:var(--bg); border:1px solid var(--border); padding:2px 6px; border-radius:4px; font-size:.82rem; }
   .auth-setup ol { padding-left:20px; }
   .auth-setup li { margin-bottom:6px; }
+
+  /* === OBSIDIAN === */
+  .obs-card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:24px; }
+  .obs-label { display:block; font-size:.78rem; color:var(--text2); margin-bottom:5px; }
+  .obs-input { width:100%; max-width:360px; padding:9px 12px; border-radius:8px; border:1px solid var(--border); background:var(--card2); color:var(--text); font-size:.88rem; }
+  .obs-btns { display:flex; flex-wrap:wrap; gap:10px; margin-top:4px; }
+  .obs-btn { background:var(--primary); color:#fff; border:none; padding:11px 18px; border-radius:10px; cursor:pointer; font-size:.88rem; font-weight:600; transition:.2s; }
+  .obs-btn:hover { opacity:.88; }
+  .obs-btn-alt { background:var(--card2); border:1px solid var(--border); color:var(--text); }
+  .obs-status { margin-top:14px; font-size:.84rem; min-height:20px; }
+  .obs-status.ok { color:var(--accent); }
+  .obs-status.warn { color:var(--warning); }
+  .obs-preview { background:var(--card2); border:1px solid var(--border); border-radius:10px; padding:16px; font-size:.84rem; line-height:1.9; }
+  .obs-preview .obs-row { display:flex; justify-content:space-between; gap:12px; border-bottom:1px dashed var(--border); padding:3px 0; }
+  .obs-preview .obs-row:last-child { border-bottom:none; }
 </style>
 </head>
 
@@ -213,6 +228,7 @@
     <button class="nav-tab" onclick="showSection('quiz')">✏️ 測驗</button>
     <button class="nav-tab" onclick="showSection('progress')">📊 進度</button>
     <button class="nav-tab" onclick="showSection('vocab')">📖 單字庫</button>
+    <button class="nav-tab" onclick="showSection('obsidian')">🔗 Obsidian</button>
   </div>
   <div class="nav-auth">
     <button class="auth-btn install-btn" id="install-btn" onclick="installApp()" style="display:none">📲 安裝App</button>
@@ -357,6 +373,30 @@
         <thead><tr><th>單字</th><th>音標</th><th>詞性</th><th>中文</th><th>狀態</th></tr></thead>
         <tbody id="vocab-tbody"></tbody>
       </table>
+    </div>
+  </div>
+
+  <!-- OBSIDIAN 同步 -->
+  <div id="sec-obsidian" class="section">
+    <div class="obs-card">
+      <h3 style="margin-bottom:6px;">🔗 Obsidian 同步</h3>
+      <p style="color:var(--text2);font-size:.85rem;line-height:1.7;margin-bottom:16px;">把學習進度寫進你的 Obsidian 筆記：更新規劃 Dashboard、記錄每日複習、整理弱點清單。第一次請先看 vault 裡的「_設定說明」。</p>
+
+      <label class="obs-label">Vault 名稱（跟 Obsidian 左下角一致）</label>
+      <input id="obs-vault" class="obs-input" placeholder="例如：MyNotes" oninput="obsSaveCfg()" style="margin-bottom:12px;">
+      <label class="obs-label">每日筆記路徑格式（留空則用你的 Daily Notes 設定）</label>
+      <input id="obs-daily" class="obs-input" placeholder="例如：Daily/{{date}} 或留空" oninput="obsSaveCfg()" style="margin-bottom:16px;">
+
+      <div class="obs-btns">
+        <button class="obs-btn" onclick="obsWriteDaily()">📅 記錄今日進度</button>
+        <button class="obs-btn" onclick="obsWriteDashboard()">📊 更新規劃資料</button>
+        <button class="obs-btn" onclick="obsWriteWeakness()">🔥 更新弱點清單</button>
+        <button class="obs-btn obs-btn-alt" onclick="obsCopyAll()">📋 複製全部（手動貼上）</button>
+      </div>
+      <div id="obs-status" class="obs-status"></div>
+
+      <h4 style="margin:22px 0 8px;font-size:.92rem;color:var(--text2);">📈 目前進度預覽</h4>
+      <div id="obs-preview" class="obs-preview"></div>
     </div>
   </div>
 </main>

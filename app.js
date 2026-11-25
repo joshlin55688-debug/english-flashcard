@@ -229,6 +229,7 @@ function showSection(id) {
   event.target.classList.add('active');
   if (id==='progress') renderProgress();
   if (id==='vocab') renderVocab();
+  if (id==='obsidian') obsRefresh();
 }
 
 // ===================== FLASHCARD =====================
@@ -834,4 +835,114 @@ function installApp(){
   } else {
     document.getElementById('ios-install').style.display = 'flex';
   }
+}
+
+// ===================== OBSIDIAN 同步 =====================
+const OBS_LV = {1:'基礎',2:'初階',3:'中階',4:'進階',5:'高階',6:'精通'};
+const OBS_LEVELS = ['level1','level2','level3','level4','level5','level6'];
+
+function obsCfg(){ try { return JSON.parse(localStorage.getItem('obsCfg'))||{}; } catch(e){ return {}; } }
+function obsSaveCfg(){
+  localStorage.setItem('obsCfg', JSON.stringify({
+    vault: document.getElementById('obs-vault').value.trim(),
+    daily: document.getElementById('obs-daily').value.trim()
+  }));
+}
+function obsRefresh(){
+  const c = obsCfg();
+  const v = document.getElementById('obs-vault'); if (v && !v.value) v.value = c.vault||'';
+  const dd = document.getElementById('obs-daily'); if (dd && !dd.value) dd.value = c.daily||'';
+  const d = obsBuildData();
+  const el = document.getElementById('obs-preview'); if (!el) return;
+  const pct = d.totals.total ? Math.round(d.totals.mastered/d.totals.total*100) : 0;
+  const rows = [
+    ['🎯 總字數', d.totals.total],
+    ['✅ 已熟悉', d.totals.mastered + '（' + pct + '%）'],
+    ['📖 學習中', d.totals.learning],
+    ['🆕 未學習', d.totals.new],
+    ['📌 今日待複習', d.dueToday],
+    ['🔥 連續天數', d.streak + ' 天'],
+    ['⚡ 近7日均量', d.pacePerDay.toFixed(1) + ' /天'],
+    ['🏁 預估學完', d.etaDate || '—'],
+    ['🔥 目前弱點字數', obsWeakness(99999).length]
+  ];
+  el.innerHTML = rows.map(r=>`<div class="obs-row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('');
+}
+
+function obsBuildData(){
+  const now = Date.now();
+  const totals = { new:0, learning:0, mastered:0, total:WORDS.length };
+  const levels = {};
+  OBS_LEVELS.forEach(k=> levels[k] = {total:0,mastered:0,learning:0,new:0,due:0});
+  let dueToday = 0;
+  WORDS.forEach(w=>{
+    const s = STATE[w.id]; if(!s) return;
+    const L = levels[w.topic]; if(!L) return;
+    L.total++; totals[s.status]=(totals[s.status]||0)+1; L[s.status]=(L[s.status]||0)+1;
+    if (s.status!=='new' && s.due<=now) { dueToday++; L.due++; }
+  });
+  const week = (STATE._streak && STATE._streak.week) || {};
+  const weekly = {}; let sum7=0;
+  for (let i=6;i>=0;i--){ const ds=getDateStr(new Date(now-i*86400000)); const vv=week[ds]||0; weekly[ds]=vv; sum7+=vv; }
+  const pacePerDay = sum7/7;
+  let etaDate = null;
+  if (totals.new===0){ etaDate='已全部學過'; }
+  else if (pacePerDay>0){ const days=Math.ceil(totals.new/pacePerDay); etaDate=getDateStr(new Date(now+days*86400000))+'（約 '+days+' 天）'; }
+  const streak = (STATE._streak && STATE._streak.count) || 0;
+  return { updated:new Date().toISOString(), totals, dueToday, streak, pacePerDay, etaDate, levels, weekly };
+}
+
+function obsWeakness(limit){
+  return WORDS.map(w=>({w, s:STATE[w.id]}))
+    .filter(x=> x.s && x.s.status!=='new' && ((x.s.lapses||0)>0 || x.s.difficulty>=6.5))
+    .sort((a,b)=> (b.s.lapses||0)-(a.s.lapses||0) || b.s.difficulty-a.s.difficulty)
+    .slice(0, limit||100);
+}
+
+function obsDailyMd(){
+  const d = obsBuildData();
+  const today = getDateStr();
+  const cnt = (STATE._streak && STATE._streak.week && STATE._streak.week[today]) || 0;
+  return `- 📚 英文閃卡 ${today}：複習 ${cnt} 字 ・ 連續 ${d.streak} 天 ・ 已熟悉 ${d.totals.mastered}/${d.totals.total}`;
+}
+function obsDashboardMd(){
+  return `---\ntags: [英文閃卡, 進度資料]\n---\n# 閃卡進度資料\n\n> ⚠️ 由 App 自動覆寫，請勿手動編輯。\n\n\`\`\`json\n${JSON.stringify(obsBuildData())}\n\`\`\`\n`;
+}
+function obsWeaknessMd(){
+  const list = obsWeakness(100);
+  let md = `---\ntags: [英文閃卡, 弱點清單]\n---\n# 🔥 弱點清單（更新：${getDateStr()}）\n\n> 最常答錯／標「不熟」的字，點進去看反向連結。\n\n`;
+  if (!list.length) return md + '_目前沒有明顯弱點，繼續保持！_\n';
+  return md + list.map(x=>{
+    const lv = x.w.topic.replace('level','');
+    return `- [[Level ${lv} ${OBS_LV[lv]}#${x.w.w}|${x.w.w}]] \`${x.w.ph}\` — ${x.w.zh}（失誤 ${x.s.lapses||0} 次，難度 ${x.s.difficulty.toFixed(1)}）`;
+  }).join('\n') + '\n';
+}
+
+function obsStatus(msg, cls){ const el=document.getElementById('obs-status'); el.className='obs-status '+(cls||''); el.textContent=msg; }
+function obsVault(){ const v=(obsCfg().vault||'').trim(); if(!v) obsStatus('⚠️ 請先填 Vault 名稱','warn'); return v; }
+function obsURI(params){ return 'obsidian://adv-uri?'+Object.entries(params).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&'); }
+function obsOpen(uri){ const a=document.createElement('a'); a.href=uri; document.body.appendChild(a); a.click(); a.remove(); }
+
+function obsWriteDaily(){
+  const vault=obsVault(); if(!vault) return;
+  const p={ vault, data:'\n'+obsDailyMd(), mode:'append' };
+  const fmt=(obsCfg().daily||'').trim();
+  if (fmt) p.filepath = fmt.replace('{{date}}', getDateStr()).replace(/\.md$/,'')+'.md';
+  else p.daily='true';
+  obsOpen(obsURI(p)); obsStatus('✅ 已送到每日筆記（Obsidian 會跳出確認）','ok');
+}
+function obsWriteDashboard(){
+  const vault=obsVault(); if(!vault) return;
+  obsOpen(obsURI({ vault, filepath:'英文閃卡/進度資料.md', data:obsDashboardMd(), mode:'overwrite' }));
+  obsStatus('✅ 已更新規劃資料 → 打開 Dashboard 查看','ok');
+}
+function obsWriteWeakness(){
+  const vault=obsVault(); if(!vault) return;
+  obsOpen(obsURI({ vault, filepath:'英文閃卡/弱點清單.md', data:obsWeaknessMd(), mode:'overwrite' }));
+  obsStatus('✅ 已更新弱點清單','ok');
+}
+async function obsCopyAll(){
+  const text = `# ① 每日筆記：貼這一行\n${obsDailyMd()}\n\n# ② 英文閃卡/進度資料.md：整檔換成這個\n${obsDashboardMd()}\n\n# ③ 英文閃卡/弱點清單.md：整檔換成這個\n${obsWeaknessMd()}`;
+  try { await navigator.clipboard.writeText(text); obsStatus('✅ 已複製全部 Markdown，到 Obsidian 對應筆記貼上','ok'); }
+  catch(e){ obsStatus('⚠️ 複製失敗，請改用上面三個按鈕','warn'); }
 }
