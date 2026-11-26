@@ -14,12 +14,14 @@ async function syncFirestore() {
       const snap = await transaction.get(docRef);
       const remote = (snap.exists && snap.data() && snap.data().state) ? snap.data().state : {};
       STATE = FlashCore.mergeStates(STATE, remote);
-      WORDS.forEach(w => {
-        if (!STATE[w.id]) STATE[w.id] = { stability:0, difficulty:5.0, due:0, reps:0, lapses:0, status:'new', lastReview:0 };
-      });
+      const remoteVideo = (snap.exists && snap.data() && snap.data().video) || [];
+      VIDEO = FlashCore.mergeVideo(VIDEO, remoteVideo);
+      saveVideo();
+      applyVideo();
       localStorage.setItem('flState', JSON.stringify(STATE));
       transaction.set(docRef, {
         state: FlashCore.compactForSync(STATE),
+        video: VIDEO,
         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
       });
     });
@@ -80,10 +82,57 @@ function saveState() {
 }
 
 let STATE = loadState();
-// Init missing words
-WORDS.forEach(w => {
-  if (!STATE[w.id]) STATE[w.id] = { stability:0, difficulty:5.0, due:0, reps:0, lapses:0, status:'new', lastReview:0 };
-});
+
+// ===================== 影片收藏 =====================
+// 雙語字幕（擴充功能／雙語 YT 網頁版）收藏的字。進來的路：
+//   1. 收件匣 localStorage flVideoInbox：雙語 YT 網頁版（同一個網域）直接寫；擴充功能在這個網頁上寫。打開 App、回到前景、收到通知時自動收
+//   2. 網址 #import=（「→ 閃卡」按鈕，備案）
+// VIDEO：[{id, ref:true, ...}]（學測字庫的字，只記參照）或 [{id:'v_…', w, zh, topic:'video', ...}]（新卡片），
+// 都帶 exs（最多 3 部影片的例句）、seen（在幾部影片遇到）、first／last、removed（在字幕那邊取消收藏）。
+// 存在 localStorage 的 flVideo，登入時一起同步到雲端（同一份文件的 video 欄位）
+function loadVideo() {
+  try { return FlashCore.mergeVideo(JSON.parse(localStorage.getItem('flVideo')) || [], []); } catch(e) { return []; }
+}
+let VIDEO = loadVideo();
+let VIDEO_REFS = new Set();
+let VIDEO_INFO = new Map(); // id → 目前有效的影片收藏紀錄
+const untouched = id => { const s = STATE[id]; return !s || (s.status === 'new' && !s.reps); };
+function applyVideo() {
+  VIDEO_REFS = new Set();
+  VIDEO_INFO = new Map();
+  const have = new Set(WORDS.map(w => w.id));
+  VIDEO.forEach(e => {
+    // 取消收藏、而且還沒開始背：不出現；已經背過的留著（進度不丟）
+    const off = e.removed && untouched(e.id);
+    if (e.ref) { if (have.has(e.id) && !off) (VIDEO_REFS.add(e.id), VIDEO_INFO.set(e.id, e)); return; }
+    if (off) {
+      const i = WORDS.findIndex(w => w.id === e.id);
+      if (i >= 0) WORDS.splice(i, 1), have.delete(e.id);
+      return;
+    }
+    const ex = (e.exs && e.exs[0]) || {};
+    const card = { id:e.id, w:e.w, ph:e.ph||'', pos:e.pos||'', zh:e.zh, ex:ex.ex||'', exTr:ex.exTr||'', src:ex.src||'', topic:'video' };
+    VIDEO_INFO.set(e.id, e);
+    if (have.has(e.id)) Object.assign(WORDS.find(w => w.id === e.id), card);
+    else { WORDS.push(card); have.add(e.id); }
+  });
+  WORDS.forEach(w => {
+    if (!STATE[w.id]) STATE[w.id] = { stability:0, difficulty:5.0, due:0, reps:0, lapses:0, status:'new', lastReview:0 };
+  });
+}
+function saveVideo() {
+  try { localStorage.setItem('flVideo', JSON.stringify(VIDEO)); } catch(e) {}
+}
+const inTopic = (w, topic) => topic === 'all' || w.topic === topic || (topic === 'video' && VIDEO_INFO.has(w.id));
+// 卡片背面：在影片遇到幾次、每部影片的例句（原文、譯文、出處）
+function videoBackHtml(w) {
+  const e = VIDEO_INFO.get(w.id);
+  if (!e || !e.exs || !e.exs.length) return '';
+  const day = t => t ? getDateStr(new Date(t)) : '';
+  const head = `<div class="card-video-head">🎬 在 ${e.seen || 1} 部影片遇到${e.last ? `・最近 ${day(e.last)}` : ''}</div>`;
+  return head + e.exs.map(x => `<div class="card-video-ex"><div>${x.ex}</div>${x.exTr ? `<div class="card-example-tr">${x.exTr}</div>` : ''}${x.src ? `<a class="card-src" href="${x.src}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ 影片出處</a>` : ''}</div>`).join('');
+}
+applyVideo();
 
 // ===================== TTS =====================
 // Prefer natural/online voices (Edge "Natural", Chrome "Google") over robotic defaults
@@ -236,7 +285,13 @@ function showSection(id) {
 let FC = { deck:[], idx:0, flipped:false, hardCards:[] };
 
 function getFilteredWords(topic, mode) {
-  let pool = WORDS.filter(w => topic==='all' || w.topic===topic);
+  let pool = WORDS.filter(w => inTopic(w, topic));
+  // 影片收藏：在越多部影片遇到的字越常用，先學
+  if (topic === 'video') {
+    const seen = w => (VIDEO_INFO.get(w.id) || {}).seen || 0;
+    const first = w => (VIDEO_INFO.get(w.id) || {}).first || 0;
+    pool.sort((a, b) => seen(b) - seen(a) || first(a) - first(b));
+  }
   if (mode === 'all') return pool;
 
   const used = FlashCore.dailyCounts(STATE, getDateStr());
@@ -351,8 +406,8 @@ function renderFC() {
   }
   const w = FC.deck[FC.idx];
   updatePbar(FC.idx, FC.deck.length);
-  const topicMap = {level1:['Level 1','badge-level1'],level2:['Level 2','badge-level2'],level3:['Level 3','badge-level3'],level4:['Level 4','badge-level4'],level5:['Level 5','badge-level5'],level6:['Level 6','badge-level6']};
-  const [topicZh, topicCls] = topicMap[w.topic];
+  const topicMap = {level1:['Level 1','badge-level1'],level2:['Level 2','badge-level2'],level3:['Level 3','badge-level3'],level4:['Level 4','badge-level4'],level5:['Level 5','badge-level5'],level6:['Level 6','badge-level6'],video:['影片收藏','badge-video']};
+  const [topicZh, topicCls] = topicMap[w.topic] || topicMap.video;
   el.innerHTML = `
     <div class="card-area" onclick="flipCard()">
       <div class="card-inner" id="card-inner">
@@ -367,7 +422,8 @@ function renderFC() {
           <div class="card-phonetic">${w.ph}</div>
           <div class="card-pos">${w.pos}</div>
           <div class="card-meaning">${w.zh}</div>
-          <div class="card-example">"${w.ex}"${exSpeakBtn(w)}</div>
+          ${w.topic === 'video' ? '' : `<div class="card-example">"${w.ex}"${exSpeakBtn(w)}</div>`}
+          ${videoBackHtml(w)}
           <button class="speak-btn" onclick="event.stopPropagation();speak('${w.w.replace(/'/g,"\\'")}','en-US')" title="朗讀英文">🔊</button>
         </div>
       </div>
@@ -564,13 +620,17 @@ function updateQPbar(cur, total) {
 // ===================== PROGRESS =====================
 function renderProgress() {
   const counts = { new:0, learning:0, mastered:0 };
-  const topicCounts = { level1:{total:0,mastered:0}, level2:{total:0,mastered:0}, level3:{total:0,mastered:0}, level4:{total:0,mastered:0}, level5:{total:0,mastered:0}, level6:{total:0,mastered:0} };
+  const topicCounts = { level1:{total:0,mastered:0}, level2:{total:0,mastered:0}, level3:{total:0,mastered:0}, level4:{total:0,mastered:0}, level5:{total:0,mastered:0}, level6:{total:0,mastered:0}, video:{total:0,mastered:0} };
   WORDS.forEach(w => {
     const s = STATE[w.id].status;
     counts[s]++;
-    topicCounts[w.topic].total++;
-    if (s==='mastered') topicCounts[w.topic].mastered++;
+    for (const t of [w.topic, VIDEO_REFS.has(w.id) ? 'video' : null]) {
+      if (!t || !topicCounts[t]) continue;
+      topicCounts[t].total++;
+      if (s==='mastered') topicCounts[t].mastered++;
+    }
   });
+  if (!topicCounts.video.total) delete topicCounts.video;
   const total = WORDS.length;
   document.getElementById('st-total').textContent = total;
   document.getElementById('st-learning').textContent = counts.learning;
@@ -600,8 +660,8 @@ function renderProgress() {
   document.getElementById('leg-mastered').textContent = `已熟悉 (${counts.mastered})`;
 
   // Topic bars
-  const topicNames = {level1:'Level 1 基礎',level2:'Level 2 初階',level3:'Level 3 中階',level4:'Level 4 進階',level5:'Level 5 高階',level6:'Level 6 精通'};
-  const topicColors = {level1:'var(--accent)',level2:'#5BE0FF',level3:'#C084FC',level4:'var(--warning)',level5:'#F472B6',level6:'#60A5FA'};
+  const topicNames = {level1:'Level 1 基礎',level2:'Level 2 初階',level3:'Level 3 中階',level4:'Level 4 進階',level5:'Level 5 高階',level6:'Level 6 精通',video:'🎬 影片收藏'};
+  const topicColors = {level1:'var(--accent)',level2:'#5BE0FF',level3:'#C084FC',level4:'var(--warning)',level5:'#F472B6',level6:'#60A5FA',video:'#7FE0C4'};
   document.getElementById('topic-bars').innerHTML = Object.entries(topicCounts).map(([t,tc]) => {
     const pct = tc.total ? Math.round(tc.mastered/tc.total*100) : 0;
     return `<div class="prog-row">
@@ -642,7 +702,7 @@ function vocabShowMore() { vocabLimit += 400; renderVocab(); }
 function renderVocab() {
   const q = document.getElementById('vocab-search').value.toLowerCase().trim();
   const rows = WORDS.filter(w => {
-    if (vocabFilter !== 'all' && w.topic !== vocabFilter) return false;
+    if (!inTopic(w, vocabFilter)) return false;
     if (q && !w.w.toLowerCase().includes(q) && !w.zh.includes(q) && !w.ex.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -669,6 +729,62 @@ initFlashcard();
 renderVocab();
 // 從 Obsidian 弱點清單點「一鍵複習」進來：直接開始弱點字複習
 if (/[?&]review=weak(?:[&=]|$)/.test(location.search)) { try { obsReviewWeak(); } catch(e){} }
+
+// 收進影片收藏：學測字庫有、而且已經背過的字排進今天複習。回傳這次新加的字數（之前沒有或之前取消收藏的）
+function mergeVideoItems(items) {
+  const now = Date.now();
+  const plan = FlashCore.planImport(items, WORDS.filter(w => w.topic !== 'video'), now);
+  const active = new Set([...VIDEO_INFO.keys()]);
+  VIDEO = FlashCore.mergeVideo(plan, VIDEO);
+  saveVideo();
+  applyVideo();
+  const added = plan.filter(e => !e.removed && !active.has(e.id));
+  added.forEach(e => { const s = STATE[e.id]; if (e.ref && s && s.status !== 'new' && s.due > now) s.due = now - 1000; });
+  if (added.length || plan.some(e => e.removed && active.has(e.id))) saveState();
+  return { plan, added };
+}
+// 從「→ 閃卡」按鈕進來（#import=…）：收完切到影片收藏開始
+function importFromHash() {
+  const items = FlashCore.decodeImport(location.hash);
+  if (!items) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  const { plan, added } = mergeVideoItems(items);
+  const refs = added.filter(e => e.ref).length;
+  const fresh = plan.filter(e => !e.removed);
+  showImportNote(`🎬 從影片加入 ${added.length} 個字（學測字庫 ${refs} 個、新卡片 ${added.length - refs} 個）${fresh.length > added.length ? `，${fresh.length - added.length} 個之前加過` : ''}`);
+  const sel = document.getElementById('fc-topic'); if (sel) sel.value = 'video';
+  initFlashcard();
+}
+// 收件匣：每次都是字幕那邊收藏的完整清單（含取消收藏的），合併的結果和收幾次無關，收完清掉
+function consumeInbox() {
+  let text = null;
+  try { text = localStorage.getItem('flVideoInbox'); } catch(e) {}
+  if (!text) return;
+  try { localStorage.removeItem('flVideoInbox'); } catch(e) {}
+  const items = FlashCore.parseInbox(text);
+  if (!items || !items.length) return;
+  const { added } = mergeVideoItems(items);
+  if (added.length) {
+    showImportNote(`🎬 從影片收藏同步了 ${added.length} 個新字（在「🎬 影片收藏」）`);
+    const active = document.querySelector('.section.active');
+    if (active && active.id === 'sec-flashcard' && document.getElementById('fc-topic').value === 'video' && FC.idx >= FC.deck.length) initFlashcard();
+  }
+  updateDueInfo();
+  if (document.querySelector('.section.active#sec-vocab')) renderVocab();
+}
+consumeInbox();
+window.addEventListener('storage', e => { if (e.key === 'flVideoInbox' && e.newValue) consumeInbox(); });
+window.addEventListener('message', e => { if (e.source === window && e.data && e.data.type === 'flashlearn-inbox') consumeInbox(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') consumeInbox(); });
+function showImportNote(msg) {
+  const el = document.getElementById('import-note');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.display = 'block';
+  setTimeout(() => { el.style.display = 'none'; }, 8000);
+}
+importFromHash();
+window.addEventListener('hashchange', importFromHash);
 
 // ===================== FIREBASE SYNC =====================
 // ⚠️ 請先到 https://console.firebase.google.com 建立專案，填入下方設定後才能啟用同步
@@ -916,6 +1032,7 @@ function obsWeaknessMd(){
   let md = `---\ntags: [英文閃卡, 弱點清單]\n---\n# 🔥 弱點清單（更新：${getDateStr()}）\n\n> 最常答錯／標「不熟」的字，點進去看反向連結。\n\n**[▶️ 一鍵複習這些弱點字](${reviewLink})**\n\n`;
   if (!list.length) return md + '_目前沒有明顯弱點，繼續保持！_\n';
   return md + list.map(x=>{
+    if (!/^level\d$/.test(x.w.topic)) return `- **${x.w.w}** — ${x.w.zh}（影片收藏，失誤 ${x.s.lapses||0} 次，難度 ${x.s.difficulty.toFixed(1)}）`;
     const lv = x.w.topic.replace('level','');
     return `- [[Level ${lv} ${OBS_LV[lv]}#${x.w.w}|${x.w.w}]] \`${x.w.ph}\` — ${x.w.zh}（失誤 ${x.s.lapses||0} 次，難度 ${x.s.difficulty.toFixed(1)}）`;
   }).join('\n') + '\n';

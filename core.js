@@ -227,7 +227,118 @@
     return data.state;
   }
 
+  // ---------- 影片收藏：從雙語字幕（擴充功能／雙語 YT 網頁版）帶過來的字 ----------
+  // 網址 #import=<base64url(JSON {v:1, items:[{w, zh, lv, term, ex, exTr, src, at}]})>。
+  // 網址誰都能做，內容一律當不可信：拿掉會破壞 HTML／屬性的字元、限制長度。
+  function cleanText(s, max) {
+    return String(s == null ? '' : s).replace(/[<>"`\\\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  }
+  function wordId(w) {
+    return String(w).toLowerCase().replace(/[^a-z0-9]/g, '_');
+  }
+  function videoId(w) {
+    return 'v_' + String(w).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+  }
+  // 一筆收藏（雙語字幕那邊的格式）：{w, zh, lv, seen（在幾部影片遇到）, first, last, at（最後修改）, removed?,
+  //   exs: [{vid, ex, exTr, src, at}]（最多 EX_MAX 部影片的例句，新的在前）}。舊格式（單一 ex/exTr/src）也收
+  const EX_MAX = 3;
+  const YT_SRC = /^https:\/\/(www\.)?youtube\.com\/watch\?v=[\w-]{11}(&t=\d+s)?$/;
+  const num = (x) => (Number.isFinite(x) && x >= 0 ? x : 0);
+  function cleanExs(x) {
+    const list = Array.isArray(x.exs) ? x.exs : x.ex ? [{ vid: '', ex: x.ex, exTr: x.exTr, src: x.src, at: x.at }] : [];
+    const out = [];
+    for (const e of list.slice(0, 10)) {
+      if (!e || typeof e !== 'object') continue;
+      const src = cleanText(e.src, 300);
+      const ex = cleanText(e.ex, 300);
+      if (!ex) continue;
+      out.push({ vid: cleanText(e.vid, 300), ex, exTr: cleanText(e.exTr, 300), src: YT_SRC.test(src) ? src : '', at: num(e.at) });
+    }
+    return out.slice(0, EX_MAX);
+  }
+  function cleanItems(data) {
+    if (!data || data.v !== 1 || !Array.isArray(data.items)) return null;
+    const out = [];
+    const seen = new Set();
+    for (const x of data.items.slice(0, 2000)) {
+      if (!x || typeof x !== 'object') continue;
+      const w = cleanText(x.w, 60);
+      const zh = cleanText(x.zh, 40);
+      if (!w || !zh || !/[a-z]/i.test(w) || seen.has(w.toLowerCase())) continue;
+      seen.add(w.toLowerCase());
+      const exs = cleanExs(x);
+      const at = num(x.at);
+      out.push({ w, zh, lv: num(x.lv), seen: Math.max(1, num(x.seen)), first: num(x.first) || at, last: num(x.last) || at, at, removed: x.removed === true, exs });
+    }
+    return out;
+  }
+  // 網址 #import=<base64url(JSON {v:1, items})>
+  function decodeImport(hash) {
+    const m = /(?:^|[#&])import=([A-Za-z0-9_-]+)/.exec(String(hash || ''));
+    if (!m) return null;
+    try {
+      const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      return cleanItems(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch (e) {
+      return null;
+    }
+  }
+  // 收件匣：localStorage 的 flVideoInbox（雙語 YT 網頁版直接寫、擴充功能在這個網頁上寫），內容一樣是 {v:1, items}
+  function parseInbox(text) {
+    try {
+      return cleanItems(JSON.parse(text));
+    } catch (e) {
+      return null;
+    }
+  }
+  // 匯入計畫：學測字庫有的字（原形和字庫的字一樣）只記下參照；其他的建成新卡片（topic: video）
+  function planImport(items, words, now) {
+    const byId = new Map(words.map((w) => [w.id, w]));
+    const entries = [];
+    for (const x of items) {
+      const ceec = byId.get(wordId(x.w));
+      const common = { exs: x.exs, seen: x.seen, first: x.first, last: x.last, at: x.at || now, removed: x.removed };
+      if (ceec && ceec.topic !== 'video') entries.push(Object.assign({ id: ceec.id, ref: true, w: ceec.w }, common));
+      else entries.push(Object.assign({ id: videoId(x.w), w: x.w, zh: x.zh, ph: '', pos: /\s/.test(x.w) ? '片語' : '', topic: 'video' }, common));
+    }
+    return entries;
+  }
+  // 同一個字兩份紀錄合併：欄位以比較新的（at 大）為準，例句取聯集（同一部影片只留一句，新的在前，最多 EX_MAX 句），
+  // 次數取大、第一次取早、最近一次取晚。重複合併結果不變
+  function mergeEntry(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    const [older, newer] = (a.at || 0) > (b.at || 0) ? [b, a] : [a, b];
+    const exs = [];
+    const keyOf = (e) => e.vid || e.src || e.ex;
+    for (const e of [...(newer.exs || []), ...(older.exs || [])].sort((x, y) => (y.at || 0) - (x.at || 0))) {
+      if (!exs.some((x) => keyOf(x) === keyOf(e))) exs.push(e);
+    }
+    const out = Object.assign({}, older, newer, { exs: exs.slice(0, EX_MAX), seen: Math.max(older.seen || 0, newer.seen || 0) });
+    const firsts = [older.first, newer.first].filter((x) => x > 0);
+    out.first = firsts.length ? Math.min(...firsts) : 0;
+    out.last = Math.max(older.last || 0, newer.last || 0);
+    return out;
+  }
+  function mergeVideo(local, remote) {
+    const m = new Map();
+    for (const e of [...(Array.isArray(remote) ? remote : []), ...(Array.isArray(local) ? local : [])]) {
+      if (!e || typeof e.id !== 'string') continue;
+      m.set(e.id, mergeEntry(m.get(e.id), e));
+    }
+    return [...m.values()].sort((a, b) => (a.first || a.at || 0) - (b.first || b.at || 0));
+  }
+
   const FlashCore = {
+    cleanText: cleanText,
+    wordId: wordId,
+    videoId: videoId,
+    decodeImport: decodeImport,
+    parseInbox: parseInbox,
+    planImport: planImport,
+    mergeEntry: mergeEntry,
+    mergeVideo: mergeVideo,
     localDateStr: localDateStr,
     isDue: isDue,
     quizRating: quizRating,

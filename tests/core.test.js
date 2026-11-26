@@ -146,3 +146,54 @@ test('parseBackup accepts valid backups and rejects anything else', () => {
     assert.throws(() => core.parseBackup(bad), `should reject ${bad}`);
   }
 });
+
+
+// ---------- 影片收藏 ----------
+const b64url = (obj) => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const SRC = 'https://www.youtube.com/watch?v=AAAAAAAAAAA&t=3s';
+test('decodeImport reads #import=, keeps examples per video, drops unsafe characters', () => {
+  const hash = '#import=' + b64url({ v: 1, items: [
+    { w: 'truth be told', zh: '說實話', lv: 0, seen: 2, first: 10, last: 20, at: 20, exs: [{ vid: 'AAAAAAAAAAA', ex: 'Truth be told, I <b>was</b> "tired".', exTr: '說實話，我很累。', src: SRC, at: 20 }] },
+    { w: 'Truth Be Told', zh: '重複' },
+    { w: 'x" onmouseover="alert(1)', zh: '攻擊', exs: [{ ex: 'a', src: 'javascript:alert(1)' }] },
+    { w: 'psychology', zh: '心理學', ex: 'old format line', exTr: '舊格式', src: SRC, at: 5 },
+    { w: '', zh: '空的' },
+  ] });
+  const items = core.decodeImport(hash);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].exs[0].ex, 'Truth be told, I b was /b tired .');
+  assert.equal(items[0].exs[0].src, SRC);
+  assert.equal(items[0].seen, 2);
+  assert.ok(!/["<>]/.test(items[1].w));
+  assert.equal(items[1].exs[0].src, '');
+  assert.deepEqual(items[2].exs, [{ vid: '', ex: 'old format line', exTr: '舊格式', src: SRC, at: 5 }]);
+  assert.equal(items[2].seen, 1);
+  assert.equal(core.decodeImport('#import=!!!'), null);
+  assert.equal(core.decodeImport('#other=1'), null);
+  assert.equal(core.decodeImport('#import=' + b64url({ v: 2, items: [] })), null);
+  assert.equal(core.parseInbox(JSON.stringify({ v: 1, items: [{ w: 'dusk', zh: '黃昏', removed: true }] }))[0].removed, true);
+  assert.equal(core.parseInbox('not json'), null);
+});
+test('planImport links CEEC words and makes new cards for the rest', () => {
+  const words = [{ id: 'psychology', w: 'psychology', topic: 'level4' }];
+  const exs = [{ vid: 'A', ex: 'e', exTr: 't', src: '', at: 1 }];
+  const plan = core.planImport([{ w: 'Psychology', zh: 'x', exs, seen: 2, first: 1, last: 2, at: 2 }, { w: 'turn into sth', zh: '變成', exs, seen: 1, first: 1, last: 1, at: 1 }], words, 100);
+  assert.deepEqual(plan[0], { id: 'psychology', ref: true, w: 'psychology', exs, seen: 2, first: 1, last: 2, at: 2, removed: undefined });
+  assert.equal(plan[1].id, 'v_turn_into_sth');
+  assert.equal(plan[1].topic, 'video');
+  assert.equal(plan[1].pos, '片語');
+});
+test('mergeEntry: newer fields win, examples union per video (max 3, newest first), counts never go down, idempotent', () => {
+  const a = { id: 'x', zh: 'old', at: 1, seen: 3, first: 1, last: 5, exs: [{ vid: 'A', ex: 'a', at: 1 }, { vid: 'B', ex: 'b', at: 2 }] };
+  const b = { id: 'x', zh: 'new', at: 9, seen: 2, first: 4, last: 9, exs: [{ vid: 'C', ex: 'c', at: 9 }, { vid: 'A', ex: 'a2', at: 8 }, { vid: 'D', ex: 'd', at: 3 }] };
+  const m = core.mergeEntry(a, b);
+  assert.equal(m.zh, 'new');
+  assert.equal(m.seen, 3);
+  assert.equal(m.first, 1);
+  assert.equal(m.last, 9);
+  assert.deepEqual(m.exs.map((e) => e.ex), ['c', 'a2', 'd']);
+  assert.deepEqual(core.mergeEntry(m, b), m);
+  assert.deepEqual(core.mergeEntry(b, a), m);
+  const v = core.mergeVideo([{ id: 'a', at: 2, zh: 'new' }, { id: 'b', at: 1 }], [{ id: 'a', at: 1, zh: 'old' }, { id: 'c', at: 3 }, null]);
+  assert.deepEqual(v.map((e) => e.id + (e.zh || '')), ['b', 'anew', 'c']);
+});

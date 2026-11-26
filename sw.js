@@ -1,5 +1,5 @@
 // FlashLearn Service Worker — 離線可用
-const CACHE = 'flashlearn-v2';
+const CACHE = 'flashlearn-v3';
 const CORE = [
   './',
   './index.html',
