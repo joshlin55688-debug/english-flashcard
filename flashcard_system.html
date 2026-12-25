@@ -61,7 +61,8 @@
   .card-face { position:absolute; inset:0; border-radius:20px; backface-visibility:hidden; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:28px; text-align:center; }
   .card-front { background:linear-gradient(135deg,var(--card),var(--card2)); border:1px solid var(--border); }
   .card-back { background:linear-gradient(135deg,#1a1066,#0d2040); border:1px solid var(--primary); transform:rotateY(180deg); }
-  .card-word { font-size:2.4rem; font-weight:700; letter-spacing:.5px; }
+  .card-word { font-size:2.4rem; font-weight:700; letter-spacing:.5px; max-width:100%; padding:0 14px; text-align:center; line-height:1.25; }
+  .long-word { font-size:.72em; }
   .card-hint { font-size:.8rem; color:var(--text2); margin-top:12px; }
   .card-phonetic { font-size:1.1rem; color:var(--primary-light); margin-bottom:6px; }
   .card-pos { font-size:.78rem; background:var(--primary); color:#fff; padding:2px 8px; border-radius:10px; margin-bottom:8px; display:inline-block; }
@@ -247,11 +248,12 @@
 <div id="import-note" role="status" style="display:none;background:#123a33;color:#7FE0C4;padding:10px 16px;text-align:center;font-size:.85rem;font-weight:600;"></div>
 <div id="sync-alert" role="alert" style="display:none;background:var(--red);color:#fff;padding:10px 16px;text-align:center;font-size:.85rem;font-weight:600;"></div>
 
-<!-- iOS 安裝說明 -->
+<!-- 安裝說明（iPhone／其他裝置各一段） -->
 <div id="ios-install" onclick="if(event.target===this)this.style.display='none'" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:flex-end;justify-content:center;">
   <div style="background:var(--card);border:1px solid var(--border);border-radius:18px 18px 0 0;padding:24px 22px calc(24px + env(safe-area-inset-bottom));max-width:460px;width:100%;">
     <div style="font-size:1.1rem;font-weight:700;margin-bottom:14px;">📲 安裝到主畫面</div>
-    <p style="color:var(--text2);font-size:.9rem;line-height:1.8;margin-bottom:16px;">在 Safari 底部點 <b>分享</b> <span style="font-size:1.1rem">􀈂</span>（方框加箭頭）圖示，選擇 <b>「加入主畫面」</b>，即可像 App 一樣全螢幕開啟、離線使用。</p>
+    <p id="install-ios" style="color:var(--text2);font-size:.9rem;line-height:1.8;margin-bottom:16px;">在 Safari 底部點 <b>分享</b>（方框加向上箭頭）圖示，選擇 <b>「加入主畫面」</b>，即可像 App 一樣全螢幕開啟、離線使用。</p>
+    <p id="install-other" style="display:none;color:var(--text2);font-size:.9rem;line-height:1.8;margin-bottom:16px;">點瀏覽器右上角的 <b>⋮</b> 選單，選擇 <b>「加到主畫面」</b>或 <b>「安裝應用程式」</b>，即可像 App 一樣全螢幕開啟、離線使用。</p>
     <button class="btn-primary" style="width:100%" onclick="document.getElementById('ios-install').style.display='none'">知道了</button>
   </div>
 </div>

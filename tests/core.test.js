@@ -269,6 +269,62 @@ test('vocabulary: ids unique, no glued or leftover rows', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'words.js'), 'utf8');
   const words = new Function(src + ';return WORDS')();
   assert.equal(new Set(words.map((w) => w.id)).size, words.length);
-  assert.deepEqual(words.filter((w) => /\s|\/$/.test(w.w) || w.w === 'n').map((w) => w.w), []);
+  assert.deepEqual(words.filter((w) => /\s|\/$/.test(w.w.replace(/\s*\([^)]*\)/g, '')) || w.w === 'n').map((w) => w.w), []);
   for (const w of ['acknowledge(ment)', 'adopt', 'allergic', 'congressman', 'consumption', 'spokesman', 'stance', 'starvation']) assert.ok(words.some((x) => x.w === w), w);
+});
+
+test('dailyCounts: words first met in a quiz do not use the new-word quota', () => {
+  const s = { a: card({ firstSeen: '2026-12-25' }), b: card({ firstSeen: '2026-12-25', quiz: true, lastReview: new Date(2026, 11, 25, 9).getTime() }) };
+  assert.deepEqual(core.dailyCounts(s, '2026-12-25'), { newCards: 1, reviews: 0 });
+  assert.deepEqual(core.unpackState(core.packState(s)), s);
+});
+
+test('newPerDay counts first-seen words of the last 7 days, not reviews', () => {
+  const now = new Date(2026, 11, 25, 12).getTime();
+  const s = { a: card({ firstSeen: '2026-12-25', reps: 30 }), b: card({ firstSeen: '2026-12-19' }), c: card({ firstSeen: '2026-12-18' }), d: card(), _streak: { last: '2026-12-25', count: 1, week: { '2026-12-25': 99 } } };
+  assert.equal(core.newPerDay(s, now, 7), 2 / 7);
+});
+
+test('wordForms and spokenWord handle slashes and brackets', () => {
+  assert.deepEqual(core.wordForms('gymnasium/gym'), ['gymnasium', 'gym']);
+  assert.deepEqual(core.wordForms('accomplish(ment)'), ['accomplish']);
+  assert.deepEqual(core.wordForms('he (him, his, himself)'), ['he', 'him', 'his', 'himself']);
+  assert.equal(core.spokenWord('gymnasium/gym'), 'gymnasium, gym');
+  assert.equal(core.spokenWord('he (him, his, himself)'), 'he');
+});
+
+test('planImport finds the vocabulary card by any of its forms', () => {
+  const words = [{ id: 'gymnasium', w: 'gymnasium/gym', topic: 'level2' }, { id: 'mine', w: 'mine', topic: 'level1' }, { id: 'i', w: 'I (me, my, mine, myself)', topic: 'level1' }];
+  const ids = core.planImport([{ w: 'gym' }, { w: 'mine' }, { w: 'myself' }, { w: 'zzz', zh: 'z' }], words, 1).map((e) => e.id);
+  assert.deepEqual(ids, ['gymnasium', 'mine', 'i', 'v_zzz']);
+});
+
+test('promoteVideo turns old video cards into vocabulary references and keeps progress', () => {
+  const words = [{ id: 'neither', w: 'neither', topic: 'level2' }, { id: 'v_neither', w: 'neither', topic: 'video' }];
+  const video = [{ id: 'v_neither', w: 'neither', zh: '都不', topic: 'video', exs: [{ vid: 'a', ex: 'x' }], seen: 2, first: 1, last: 2, at: 2 }, { id: 'v_come_on', w: 'come on', zh: '拜託', topic: 'video', exs: [], at: 1 }];
+  const r = core.promoteVideo(video, { v_neither: fullCard({ reps: 5 }), neither: { status: 'new', reps: 0 } }, words);
+  assert.deepEqual(r.video.map((e) => [e.id, !!e.ref]).sort(), [['neither', true], ['v_come_on', false]]);
+  assert.equal(r.state.neither.reps, 5);
+  assert.equal(r.video.find((e) => e.ref).exs.length, 1);
+  assert.deepEqual(core.promoteVideo(r.video, r.state, words).state.neither, r.state.neither);
+});
+
+test('backup carries video collection; old backups and tampered entries are safe', () => {
+  const video = [{ id: 'v_come_on', w: 'come on', zh: '拜託', ph: '', pos: '片語', topic: 'video', exs: [{ vid: 'a', ex: 'Come on!', exTr: '', src: '', at: 1 }], seen: 1, first: 1, last: 1, at: 1, removed: false }];
+  const text = JSON.stringify(core.makeBackup({ a: card() }, 1, video));
+  assert.deepEqual(core.parseBackupVideo(text), video);
+  assert.deepEqual(core.parseBackup(text), { a: card() });
+  assert.deepEqual(core.parseBackupVideo('{"app":"flashlearn","state":{}}'), []);
+  const bad = core.parseBackupVideo(JSON.stringify({ video: [{ id: "x');alert(1)", w: 'a', zh: 'b' }, { id: 'v_b', w: 'b', zh: 'b', exs: [{ ex: 'e', src: 'javascript:alert(1)' }] }, null] }));
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].exs[0].src, '');
+});
+
+test('vocabulary: previously missing words exist, renamed cards keep their id', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'words.js'), 'utf8');
+  const words = new Function(src + ';return WORDS')();
+  const forms = new Set(words.flatMap((w) => core.wordForms(w.w)));
+  for (const w of ['neither', 'opposite', 'advertise', 'accomplish', 'underneath', 'someone', 'himself', 'they', "o'clock", 'gym', 'exam', 'princess', 'subway']) assert.ok(forms.has(w), w);
+  assert.equal(words.find((w) => w.w === 'gymnasium/gym').id, 'gymnasium');
+  assert.ok(words.every((w) => w.w && w.ph && w.pos && w.zh && w.ex && /^level[1-6]$/.test(w.topic)));
 });

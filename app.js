@@ -98,6 +98,9 @@ let VIDEO_REFS = new Set();
 let VIDEO_INFO = new Map(); // id → 目前有效的影片收藏紀錄
 const untouched = id => { const s = STATE[id]; return !s || (s.status === 'new' && !s.reps); };
 function applyVideo() {
+  ({ video: VIDEO, state: STATE } = FlashCore.promoteVideo(VIDEO, STATE, WORDS));
+  const own = new Set(VIDEO.filter(e => !e.ref).map(e => e.id));
+  for (let i = WORDS.length - 1; i >= 0; i--) if (WORDS[i].topic === 'video' && !own.has(WORDS[i].id)) WORDS.splice(i, 1);
   VIDEO_REFS = new Set();
   VIDEO_INFO = new Map();
   const have = new Set(WORDS.map(w => w.id));
@@ -136,6 +139,8 @@ applyVideo();
 
 // 單字內容（尤其是從網址匯入的）一律先轉義再放進 HTML；朗讀用 id 查字，不把單字拼進 onclick
 const esc = FlashCore.escapeHtml;
+// 卡片上的大字：「salesperson/salesman/saleswoman」這種可以在斜線後換行，長的縮小
+const bigWord = w => `<span class="${w.w.length > 16 ? 'long-word' : ''}">${esc(w.w).replace(/\//g, '/<wbr>')}</span>`;
 
 // ===================== TTS =====================
 // Prefer natural/online voices (Edge "Natural", Chrome "Google") over robotic defaults
@@ -175,7 +180,7 @@ function speakExample(id) {
 }
 function speakWord(id) {
   const w = WORDS.find(x => x.id === id);
-  if (w) speak(w.w, 'en-US');
+  if (w) speak(FlashCore.spokenWord(w.w), 'en-US');
 }
 function exSpeakBtn(w) {
   return `<button class="ex-speak" onclick="event.stopPropagation();speakExample('${w.id}')" title="朗讀例句">🔊</button>`;
@@ -213,7 +218,7 @@ function fsrsR(t, stab) {
   return Math.pow(1 + FSRS_FACTOR * t / stab, FSRS_DECAY);
 }
 
-function fsrs(id, q) { // q: 0=Again, 3=Good, 5=Easy
+function fsrs(id, q, fromQuiz) { // q: 0=Again, 3=Good, 5=Easy
   const rating = q === 0 ? 1 : q === 3 ? 3 : 4; // map to FSRS 1/3/4
   const now = Date.now();
   const s = STATE[id];
@@ -232,6 +237,7 @@ function fsrs(id, q) { // q: 0=Again, 3=Good, 5=Easy
   if (isNew) {
     // First review of a new card
     s.firstSeen = getDateStr();
+    if (fromQuiz) s.quiz = true; else delete s.quiz;
     s.stability = FSRS_W[rating - 1];
     s.difficulty = Math.min(10, Math.max(1, FSRS_W[4] - FSRS_W[5] * (rating - 3)));
     s.lapses = 0;
@@ -265,6 +271,7 @@ function fsrs(id, q) { // q: 0=Again, 3=Good, 5=Easy
     const nextD = s.difficulty - FSRS_W[6] * (rating - 3);
     s.difficulty = Math.min(10, Math.max(1, FSRS_W[7] * FSRS_W[4] + (1 - FSRS_W[7]) * nextD));
     s.reps = (s.reps || 0) + 1;
+    if (s.quiz && s.firstSeen !== getDateStr()) delete s.quiz; // 只影響當天的額度
   }
 
   s.lastReview = now;
@@ -422,7 +429,7 @@ function renderFC() {
       <div class="card-inner" id="card-inner">
         <div class="card-face card-front">
           <span class="card-topic-badge ${topicCls}">${topicZh}</span>
-          <div class="card-word">${esc(w.w)}</div>
+          <div class="card-word">${bigWord(w)}</div>
           <div class="card-hint">點擊卡片查看答案</div>
           <button class="speak-btn" onclick="event.stopPropagation();speakWord('${w.id}')" title="朗讀英文">🔊</button>
         </div>
@@ -445,7 +452,7 @@ function renderFC() {
     <div id="rating-hint" style="text-align:center;color:var(--text2);font-size:.8rem;margin-top:10px;">翻牌後評分 • 空白鍵翻牌 • 1/2/3 評分</div>
   `;
   FC.flipped = false;
-  setTimeout(function(){ autoSpeak(w.w, 'en-US'); }, 300);
+  setTimeout(function(){ autoSpeak(FlashCore.spokenWord(w.w), 'en-US'); }, 300);
 }
 
 function flipCard() {
@@ -539,6 +546,7 @@ function startQuiz() {
   const count = parseInt(document.getElementById('q-count').value) || 20;
   QZ.deck = shuffle(getFilteredWords(topic, 'all')).slice(0, count);
   QZ.idx = 0; QZ.correct = 0; QZ.answered = false;
+  document.getElementById('q-score-text').textContent = '正確：0';
   renderQuiz();
 }
 
@@ -565,7 +573,7 @@ function renderQuiz() {
   updateQPbar(QZ.idx, QZ.deck.length);
   el.innerHTML = `
     <div class="quiz-card">
-      <div class="quiz-question">${esc(w.w)}</div>
+      <div class="quiz-question">${bigWord(w)}</div>
       <div class="quiz-phonetic">${esc(w.ph)} &nbsp; ${esc(w.pos)}</div>
       <div class="quiz-options">
         ${options.map((o,i) => `<button class="quiz-option" id="qopt-${i}" data-id="${o.id}" onclick="answerQuiz('${o.id}','${w.id}',${i})">${esc(o.zh)}</button>`).join('')}
@@ -597,11 +605,13 @@ function answerQuiz(chosen, correct, btnIdx) {
     const correctBtn = document.querySelector('.quiz-option[data-id="'+correct+'"]');
     if (correctBtn) correctBtn.classList.add('correct');
   }
-  fsrs(correct, FlashCore.quizRating(isCorrect));
+  fsrs(correct, FlashCore.quizRating(isCorrect), true);
   document.getElementById('q-score-text').textContent = `正確：${QZ.correct}`;
   // 作答後展開解答卡：音標 / 詞性 / 中文 / 例句（highlight 該字）並朗讀，強化記憶
   const w = QZ.deck[QZ.idx];
-  const wordRe = new RegExp('\\b' + w.w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + '\\w*', 'gi');
+  // 一張卡可能有幾種寫法；很短的字（I、he）只比對整個字，才不會標到 her、help
+  const wordRe = new RegExp('\\b(?:' + FlashCore.wordForms(w.w).sort((a, b) => b.length - a.length)
+    .map(f => f.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + (f.length > 3 ? '\\w*' : '(?!\\w)')).join('|') + ')', 'gi');
   // 先用控制字元標記、轉義後再換成 <mark>，避免比對到轉義出來的字
   const exHtml = esc((w.ex || '').replace(wordRe, m => `\u0001${m}\u0002`)).replace(/\u0001/g, '<mark>').replace(/\u0002/g, '</mark>');
   const reveal = document.getElementById('quiz-reveal');
@@ -617,7 +627,7 @@ function answerQuiz(chosen, correct, btnIdx) {
     <button class="quiz-next-btn" onclick="nextQuiz()">${QZ.idx + 1 >= QZ.deck.length ? '看結果 →' : '下一題 →'}　（空白鍵 / Enter）</button>
   `;
   reveal.style.display = 'block';
-  autoSpeak(w.w, 'en-US');
+  autoSpeak(FlashCore.spokenWord(w.w), 'en-US');
 }
 
 function updateQPbar(cur, total) {
@@ -903,7 +913,7 @@ initFirebase();
 // ===================== BACKUP =====================
 function exportBackup() {
   const now = Date.now();
-  const backup = FlashCore.makeBackup(STATE, now);
+  const backup = FlashCore.makeBackup(STATE, now, VIDEO);
   const jsonStr = JSON.stringify(backup, null, 2);
   const blob = new Blob([jsonStr], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -925,6 +935,9 @@ function importBackup(event) {
       const text = e.target.result;
       const imported = FlashCore.parseBackup(text);
       STATE = FlashCore.mergeStates(STATE, imported);
+      VIDEO = FlashCore.mergeVideo(VIDEO, FlashCore.parseBackupVideo(text));
+      applyVideo();
+      saveVideo();
       WORDS.forEach(w => {
         if (!STATE[w.id]) STATE[w.id] = { stability:0, difficulty:5.0, due:0, reps:0, lapses:0, status:'new', lastReview:0 };
       });
@@ -973,9 +986,9 @@ function installApp(){
   if (window._deferredPrompt){
     window._deferredPrompt.prompt();
     window._deferredPrompt.userChoice.finally(()=>{ window._deferredPrompt = null; });
-  } else if (isIOS){
-    document.getElementById('ios-install').style.display = 'flex';
   } else {
+    document.getElementById('install-ios').style.display = isIOS ? '' : 'none';
+    document.getElementById('install-other').style.display = isIOS ? 'none' : '';
     document.getElementById('ios-install').style.display = 'flex';
   }
 }
@@ -1005,7 +1018,7 @@ function obsRefresh(){
     ['🆕 未學習', d.totals.new],
     ['📌 今日待複習', d.dueToday],
     ['🔥 連續天數', d.streak + ' 天'],
-    ['⚡ 近7日均量', d.pacePerDay.toFixed(1) + ' /天'],
+    ['⚡ 近7日均新字', d.pacePerDay.toFixed(1) + ' /天'],
     ['🏁 預估學完', d.etaDate || '—'],
     ['🔥 目前弱點字數', obsWeakness(Infinity).length]
   ];
@@ -1025,9 +1038,9 @@ function obsBuildData(){
     if (s.status!=='new' && s.due<=now) { dueToday++; L.due++; }
   });
   const week = (STATE._streak && STATE._streak.week) || {};
-  const weekly = {}; let sum7=0;
-  for (let i=6;i>=0;i--){ const ds=getDateStr(new Date(now-i*86400000)); const vv=week[ds]||0; weekly[ds]=vv; sum7+=vv; }
-  const pacePerDay = sum7/7;
+  const weekly = {};
+  for (let i=6;i>=0;i--){ const ds=getDateStr(new Date(now-i*86400000)); const vv=week[ds]||0; weekly[ds]=vv; }
+  const pacePerDay = FlashCore.newPerDay(STATE, now, 7); // 只算新字；複習次數不會讓你更快學完
   let etaDate = null;
   if (totals.new===0){ etaDate='已全部學過'; }
   else if (pacePerDay>0){ const days=Math.ceil(totals.new/pacePerDay); etaDate=getDateStr(new Date(now+days*86400000))+'（約 '+days+' 天）'; }

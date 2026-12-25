@@ -1,6 +1,6 @@
 // FlashLearn Service Worker — 離線可用
 const PREFIX = 'flashlearn-';
-const CACHE = PREFIX + 'v4';
+const CACHE = PREFIX + 'v5';
 const CORE = [
   './',
   './index.html',
@@ -38,14 +38,16 @@ self.addEventListener('fetch', e => {
   // 同源：HTML/JS 導航及檔案採網路優先，更新快取，離線時回退快取
   const isDynamic = req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('.js');
   if (isDynamic) {
+    // 快取不分網址參數（?review=weak 等都是同一個檔案），離線時才找得到
+    const key = url.origin + url.pathname;
     e.respondWith(
       fetch(req).then(res => {
         if (res && res.status === 200) {
           const copy = res.clone();
-          caches.open(CACHE).then(c => c.put(req, copy));
+          caches.open(CACHE).then(c => c.put(key, copy));
         }
         return res;
-      }).catch(() => caches.match(req))
+      }).catch(() => caches.open(CACHE).then(c => c.match(key)))
     );
     return;
   }

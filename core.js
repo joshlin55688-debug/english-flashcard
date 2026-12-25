@@ -243,10 +243,25 @@
       if (key === '_streak') continue;
       const card = s[key];
       if (!card) continue;
-      if (card.firstSeen === today) counts.newCards++;
+      // 測驗裡第一次遇到的字不算進每日新字額度（quiz 標記由 fsrs 寫入）
+      if (card.firstSeen === today) { if (!card.quiz) counts.newCards++; }
       else if (card.lastReview && localDateStr(new Date(card.lastReview)) === today) counts.reviews++;
     }
     return counts;
+  }
+
+  // 最近 days 天（含今天）平均每天開始學幾個新字；複習次數不算
+  function newPerDay(state, now, days) {
+    const since = new Date(now);
+    since.setDate(since.getDate() - (days - 1));
+    const from = localDateStr(since);
+    const to = localDateStr(new Date(now));
+    let n = 0;
+    for (const key of Object.keys(state || {})) {
+      const c = key === '_streak' ? null : state[key];
+      if (c && c.firstSeen && c.firstSeen >= from && c.firstSeen <= to) n++;
+    }
+    return n / days;
   }
 
   // limit 為 0 代表不限
@@ -270,12 +285,27 @@
     return result;
   }
 
-  function makeBackup(state, now) {
+  function makeBackup(state, now, video) {
     return {
       app: 'flashlearn',
       exportedAt: now !== undefined ? now : Date.now(),
-      state: state
+      state: state,
+      video: video || []
     };
+  }
+  // 備份裡的影片收藏（舊備份沒有這一欄）。檔案可能被改過，內容照匯入的標準清理
+  function parseBackupVideo(text) {
+    const list = JSON.parse(text).video;
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const e of list) {
+      if (!e || typeof e !== 'object' || typeof e.id !== 'string') continue;
+      const x = { id: e.id, w: cleanText(e.w, 60), exs: cleanExs(e), seen: Math.max(1, num(e.seen)), first: num(e.first), last: num(e.last), at: num(e.at), removed: e.removed === true };
+      if (e.ref === true) x.ref = true;
+      else Object.assign(x, { zh: cleanText(e.zh, 40), ph: cleanText(e.ph, 60), pos: cleanText(e.pos, 20), topic: 'video' });
+      if (x.w && (x.ref || x.zh)) out.push(x);
+    }
+    return mergeVideo([], out);
   }
 
   function parseBackup(text) {
@@ -368,14 +398,47 @@
       return null;
     }
   }
+  // 一張卡上的各種寫法：「gymnasium/gym」→ 兩個；「accomplish(ment)」→ accomplish；「he (him, his)」→ he、him、his
+  function wordForms(w) {
+    const s = String(w);
+    const inner = (/\(([^)]*,[^)]*)\)/.exec(s) || [])[1];
+    return [...s.replace(/\s*\([^)]*\)/g, '').split('/'), ...(inner ? inner.split(',') : [])].map((x) => x.trim()).filter(Boolean);
+  }
+  // 朗讀用：不要把斜線和括號唸出來
+  function spokenWord(w) {
+    return String(w).replace(/\s*\([^)]*\)/g, '').replace(/\//g, ', ');
+  }
+  // 任何一種寫法的 id → 字庫的字；完全相同的 id 優先
+  function wordIndex(words) {
+    const list = words.filter((w) => w.topic !== 'video');
+    const m = new Map(list.map((w) => [w.id, w]));
+    for (const w of list) for (const f of wordForms(w.w)) if (!m.has(wordId(f))) m.set(wordId(f), w);
+    return m;
+  }
+  // 字庫後來補上的字，如果之前從影片收藏建過卡片，就改成參照字庫那張，進度一起搬過去（重複做結果不變）
+  function promoteVideo(video, state, words) {
+    if (!video.some((e) => !e.ref)) return { video, state };
+    const index = wordIndex(words);
+    const s = Object.assign({}, state);
+    let changed = false;
+    const out = video.map((e) => {
+      const word = e.ref ? null : index.get(wordId(e.w));
+      if (!word) return e;
+      changed = true;
+      const old = s[e.id];
+      if (old && (old.status !== 'new' || old.modifiedAt)) s[word.id] = Object.assign({}, s[word.id] ? pickCard(s[word.id], old) : old);
+      return { id: word.id, ref: true, w: word.w, exs: e.exs, seen: e.seen, first: e.first, last: e.last, at: e.at, removed: e.removed };
+    });
+    return changed ? { video: mergeVideo([], out), state: s } : { video, state };
+  }
   // 匯入計畫：學測字庫有的字（原形和字庫的字一樣）只記下參照；其他的建成新卡片（topic: video）
   function planImport(items, words, now) {
-    const byId = new Map(words.map((w) => [w.id, w]));
+    const byId = wordIndex(words);
     const entries = [];
     for (const x of items) {
       const ceec = byId.get(wordId(x.w));
       const common = { exs: x.exs, seen: x.seen, first: x.first, last: x.last, at: x.at || now, removed: x.removed };
-      if (ceec && ceec.topic !== 'video') entries.push(Object.assign({ id: ceec.id, ref: true, w: ceec.w }, common));
+      if (ceec) entries.push(Object.assign({ id: ceec.id, ref: true, w: ceec.w }, common));
       else entries.push(Object.assign({ id: videoId(x.w), w: x.w, zh: x.zh, ph: '', pos: /\s/.test(x.w) ? '片語' : '', topic: 'video' }, common));
     }
     return entries;
@@ -430,6 +493,11 @@
     compactForSync: compactForSync,
     fuzzInterval: fuzzInterval,
     dailyCounts: dailyCounts,
+    newPerDay: newPerDay,
+    wordForms: wordForms,
+    spokenWord: spokenWord,
+    promoteVideo: promoteVideo,
+    parseBackupVideo: parseBackupVideo,
     remaining: remaining,
     makeBackup: makeBackup,
     parseBackup: parseBackup

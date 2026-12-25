@@ -60,7 +60,13 @@ async function scenario(name, fn, { signedIn = false } = {}) {
   try { await fn(page); } catch (e) { check(name, false, e.message.slice(0, 200)); } finally { await ctx.close(); }
 }
 const weakState = (n) => `(() => { const S = {}; WORDS.slice(0, ${n}).forEach(w => S[w.id] = { stability: 3, difficulty: 7.2, due: Date.now() + 5 * 864e5, reps: 3, lapses: 2, status: 'learning', lastReview: Date.now() - 2 * 864e5, modifiedAt: Date.now() - 2 * 864e5 }); return S; })()`;
-const seed = (p, n) => p.evaluate(`localStorage.setItem('flState', JSON.stringify(${weakState(n)}))`);
+// 先算好內容，到空白頁再寫入：在 App 頁面上直接寫，會被它自己的登入同步蓋掉
+async function put(p, expr) {
+  const data = await p.evaluate(expr);
+  await p.goto(base + "blank.html");
+  await p.evaluate((d) => { localStorage.clear(); for (const k in d) localStorage.setItem(k, JSON.stringify(d[k])); }, data);
+}
+const seed = (p, n) => put(p, `({ flState: ${weakState(n)} })`);
 const link = (items) => "#import=" + Buffer.from(JSON.stringify({ v: 1, items })).toString("base64url");
 
 await Promise.all([
@@ -82,7 +88,7 @@ await Promise.all([
   }, { signedIn: true }),
   scenario("登入：新裝置", async (p) => {
     await p.goto(app);
-    await p.evaluate(`localStorage.clear(); localStorage.setItem('__cloud', JSON.stringify({ state: ${weakState(6)} }))`);
+    await put(p, `({ __cloud: { state: ${weakState(6)} } })`);
     await p.goto(app + "?review=weak");
     await wait(1200);
     const r = await p.evaluate("({ deck: FC.deck.length, cloudKeys: Object.keys(JSON.parse(localStorage.getItem('__cloud'))).sort() })");
@@ -90,8 +96,8 @@ await Promise.all([
   }, { signedIn: true }),
   scenario("登入：別台複習過的牌", async (p) => {
     await p.goto(app);
-    await p.evaluate(`(() => { const S = ${weakState(5)}; for (const k in S) S[k].due = 1; localStorage.setItem('flState', JSON.stringify(S)); const C = JSON.parse(JSON.stringify(S)); for (const k of Object.keys(C).slice(0, 5)) { C[k].lastReview = C[k].modifiedAt = Date.now() - 1000; C[k].reps++; C[k].due = Date.now() + 9 * 864e5; } localStorage.setItem('__cloud', JSON.stringify({ state: C })); })()`);
-    await p.reload();
+    await put(p, `(() => { const S = ${weakState(5)}; for (const k in S) S[k].due = 1; const C = JSON.parse(JSON.stringify(S)); for (const k of Object.keys(C).slice(0, 5)) { C[k].lastReview = C[k].modifiedAt = Date.now() - 1000; C[k].reps++; C[k].due = Date.now() + 9 * 864e5; } return { flState: S, __cloud: { state: C } }; })()`);
+    await p.goto(app);
     const before = await p.evaluate("(() => { flipCard(); return FC.deck.length; })()");
     await wait(1200);
     const r = await p.evaluate("({ deck: FC.deck.length, due: FC.deck.filter(w => STATE[w.id].status !== 'new').length, flipped: FC.flipped })");
@@ -125,7 +131,7 @@ await Promise.all([
   scenario("Obsidian 連結", async (p) => {
     await p.goto(app);
     await seed(p, 100);
-    await p.reload();
+    await p.goto(app);
     const r = await p.evaluate(`(async () => {
       let clip = null; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { clip = t; } }, configurable: true });
       document.getElementById('obs-vault').value = 'notes'; obsSaveCfg();
@@ -144,6 +150,67 @@ await Promise.all([
     const r = await p.evaluate("({ a: STATE.acknowledge_ment_?.reps, b: STATE.adopt?.reps, both: WORDS.filter(w => ['acknowledge_ment_', 'adopt'].includes(w.id)).length, total: WORDS.length })");
     check("黏在一起的字拆開後保留進度", r.a === 3 && r.b === 3 && r.both === 2, r);
   }),
+  scenario("測驗", async (p) => {
+    await p.goto(app);
+    const r = await p.evaluate(`(() => {
+      startQuiz(); for (let i = 0; i < 20; i++) { const w = QZ.deck[QZ.idx]; answerQuiz(w.id, w.id, 0); nextQuiz(); }
+      initFlashcard(); const deck = FC.deck.length; startQuiz();
+      const he = WORDS.find(w => w.id === 'he'); let marks = null;
+      if (he) { QZ.deck = [he]; QZ.idx = 0; renderQuiz(); document.querySelector('.quiz-option').click(); marks = [...document.querySelectorAll('.qr-ex mark')].map(m => m.textContent); QZ.deck = [he]; }
+      startQuiz();
+      return { deck, score: document.getElementById('q-score-text').textContent, used: FlashCore.dailyCounts(STATE, getDateStr()).newCards, marks };
+    })()`);
+    check("測驗不用掉新字額度；新一輪分數歸零；例句只標正確的字", r.deck === 20 && r.used === 0 && r.score === "正確：0" && String(r.marks) === "He,his,him", r);
+  }),
+  scenario("預估學完日", async (p) => {
+    await p.goto(app);
+    const r = await p.evaluate(`(() => { WORDS.slice(0, 20).forEach(w => { for (let i = 0; i < 3; i++) fsrs(w.id, 3); }); const d = obsBuildData(); return { pace: d.pacePerDay, eta: d.etaDate, days: Math.ceil(d.totals.new / (20 / 7)) }; })()`);
+    check("預估學完日只看新字數", Math.abs(r.pace - 20 / 7) < 1e-9 && r.eta.includes("約 " + r.days + " 天"), r);
+  }),
+  scenario("備份", async (p) => {
+    await p.goto(app + link([{ w: "come on", zh: "拜託", ex: "Come on!", at: 1 }]));
+    await wait(200);
+    const text = await p.evaluate(`(async () => {
+      flipCard(); rate(3); let blob; const make = URL.createObjectURL; URL.createObjectURL = b => { blob = b; return make.call(URL, b); };
+      HTMLAnchorElement.prototype.click = () => {}; exportBackup(); const t = await blob.text(); localStorage.clear(); return t;
+    })()`);
+    await p.goto(app + "?clean");
+    const r = await p.evaluate(`(async t => { window.alert = () => {}; importBackup({ target: { files: [new Blob([t])], value: '' } }); await new Promise(r => setTimeout(r, 500));
+      return { card: WORDS.some(w => w.id === 'v_come_on'), reps: STATE.v_come_on && STATE.v_come_on.reps, saved: /come on/.test(localStorage.getItem('flVideo')) }; })(${JSON.stringify(text)})`);
+    check("備份還原後影片收藏的卡片和進度都在", r.card && r.reps === 1 && r.saved, r);
+  }),
+  scenario("影片卡片升級", async (p) => {
+    await p.goto(app);
+    await p.evaluate(`localStorage.setItem('flVideo', JSON.stringify([{ id: 'v_neither', w: 'neither', zh: '都不', topic: 'video', exs: [{ vid: 'a', ex: 'Me neither.', at: 1 }], seen: 1, first: 1, last: 1, at: 1 }])); localStorage.setItem('flState', JSON.stringify({ v_neither: ${weakState(1)}[WORDS[0].id] }))`);
+    await p.reload();
+    const r = await p.evaluate("({ cards: WORDS.filter(w => FlashCore.wordId(w.w) === 'neither').map(w => w.id), reps: STATE.neither && STATE.neither.reps, inVideo: VIDEO_INFO.has('neither') })");
+    check("影片收藏過的字變成字庫的字：只有一張卡、進度保留", String(r.cards) === "neither" && r.reps === 3 && r.inVideo, r);
+  }),
+  scenario("長單字", async (p) => {
+    await p.setViewport({ width: 360, height: 700, isMobile: true, hasTouch: true });
+    await p.goto(app);
+    const r = await p.evaluate(`(() => {
+      const out = [];
+      for (const w of [...WORDS].sort((a, b) => b.w.length - a.w.length).slice(0, 40)) for (const side of ['front', 'back']) {
+        FC.deck = [w]; FC.idx = 0; renderFC();
+        document.querySelector('.card-inner').style.transition = 'none';
+        if (side === 'back') flipCard();
+        const f = document.querySelector('.card-' + side), box = f.getBoundingClientRect();
+        if (f.scrollWidth > f.clientWidth || [...f.children].some(c => { const q = c.getBoundingClientRect(); return q.left < box.left - 1 || q.right > box.right + 1 || q.top < box.top - 1 || q.bottom > box.bottom + 1; })) out.push(w.w + ' ' + side);
+      }
+      return out;
+    })()`);
+    check("手機寬度下最長的 40 個字都沒有超出卡片", r.length === 0, r);
+  }),
+  scenario("安裝說明", async (p) => {
+    await p.goto(app);
+    const show = () => p.evaluate("(() => { window._deferredPrompt = null; installApp(); return document.getElementById('ios-install').innerText; })()");
+    const other = await show();
+    await p.setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1");
+    await p.reload();
+    const ios = await show();
+    check("安裝說明依裝置顯示", !other.includes("Safari") && other.includes("⋮") && ios.includes("Safari") && !ios.includes("⋮"), { other: other.slice(0, 60), ios: ios.slice(0, 60) });
+  }),
   (async () => { // Service Worker 不能開請求攔截，另外跑
     const ctx = await browser.createBrowserContext();
     const p = await ctx.newPage();
@@ -161,6 +228,21 @@ await Promise.all([
     } catch (e) { check("更新時只清自己的舊快取", false, e.message.slice(0, 200)); } finally { await ctx.close(); }
   })(),
 ]);
+{ // 離線：最後跑，因為要關掉伺服器回應
+  const ctx = await browser.createBrowserContext();
+  const p = await ctx.newPage();
+  p.setDefaultTimeout(15000);
+  try {
+    await p.goto(app);
+    await p.evaluate(`(async () => { await navigator.serviceWorker.ready; for (let i = 0; i < 50 && !navigator.serviceWorker.controller; i++) await new Promise(r => setTimeout(r, 100)); })()`);
+    await seed(p, 5);
+    online = false;
+    server.closeAllConnections();
+    await p.goto(app + "?review=weak", { waitUntil: "domcontentloaded" });
+    const r = await p.evaluate("({ deck: FC.deck.length, weak: FC.deck.every(w => STATE[w.id].lapses > 0) })");
+    check("離線也能從 Obsidian 連結開始弱點複習", r.deck === 5 && r.weak, r);
+  } catch (e) { check("離線也能從 Obsidian 連結開始弱點複習", false, e.message.slice(0, 120)); } finally { await ctx.close(); }
+}
 check("沒有 JavaScript 錯誤", errors.length === 0, errors);
 await browser.close();
 server.close();
