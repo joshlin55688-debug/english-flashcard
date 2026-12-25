@@ -1,6 +1,6 @@
 // ===================== STATE =====================
 function loadState() {
-  try { return JSON.parse(localStorage.getItem('flState')) || {}; } catch(e) { return {}; }
+  try { return FlashCore.migrateIds(JSON.parse(localStorage.getItem('flState')) || {}); } catch(e) { return {}; }
 }
 
 let _fbSaveTimer = null;
@@ -12,7 +12,7 @@ async function syncFirestore() {
       .collection('state').doc('flashcard');
     await window._fbDb.runTransaction(async transaction => {
       const snap = await transaction.get(docRef);
-      const remote = (snap.exists && snap.data() && snap.data().state) ? snap.data().state : {};
+      const remote = FlashCore.readCloud(snap.exists ? snap.data() : null);
       STATE = FlashCore.mergeStates(STATE, remote);
       const remoteVideo = (snap.exists && snap.data() && snap.data().video) || [];
       VIDEO = FlashCore.mergeVideo(VIDEO, remoteVideo);
@@ -20,7 +20,7 @@ async function syncFirestore() {
       applyVideo();
       localStorage.setItem('flState', JSON.stringify(STATE));
       transaction.set(docRef, {
-        state: FlashCore.compactForSync(STATE),
+        packed: FlashCore.packState(FlashCore.compactForSync(STATE)),
         video: VIDEO,
         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
       });
@@ -130,9 +130,12 @@ function videoBackHtml(w) {
   if (!e || !e.exs || !e.exs.length) return '';
   const day = t => t ? getDateStr(new Date(t)) : '';
   const head = `<div class="card-video-head">🎬 在 ${e.seen || 1} 部影片遇到${e.last ? `・最近 ${day(e.last)}` : ''}</div>`;
-  return head + e.exs.map(x => `<div class="card-video-ex"><div>${x.ex}</div>${x.exTr ? `<div class="card-example-tr">${x.exTr}</div>` : ''}${x.src ? `<a class="card-src" href="${x.src}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ 影片出處</a>` : ''}</div>`).join('');
+  return head + e.exs.map(x => `<div class="card-video-ex"><div>${esc(x.ex)}</div>${x.exTr ? `<div class="card-example-tr">${esc(x.exTr)}</div>` : ''}${x.src ? `<a class="card-src" href="${esc(x.src)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ 影片出處</a>` : ''}</div>`).join('');
 }
 applyVideo();
+
+// 單字內容（尤其是從網址匯入的）一律先轉義再放進 HTML；朗讀用 id 查字，不把單字拼進 onclick
+const esc = FlashCore.escapeHtml;
 
 // ===================== TTS =====================
 // Prefer natural/online voices (Edge "Natural", Chrome "Google") over robotic defaults
@@ -169,6 +172,10 @@ updateVoiceBtn();
 function speakExample(id) {
   const w = WORDS.find(x => x.id === id);
   if (w) speak(w.ex, 'en-US');
+}
+function speakWord(id) {
+  const w = WORDS.find(x => x.id === id);
+  if (w) speak(w.w, 'en-US');
 }
 function exSpeakBtn(w) {
   return `<button class="ex-speak" onclick="event.stopPropagation();speakExample('${w.id}')" title="朗讀例句">🔊</button>`;
@@ -283,6 +290,7 @@ function showSection(id) {
 
 // ===================== FLASHCARD =====================
 let FC = { deck:[], idx:0, flipped:false, hardCards:[] };
+let wantWeak = false; // 目前這輪是弱點複習（或正等雲端進度載入後開始）
 
 function getFilteredWords(topic, mode) {
   let pool = WORDS.filter(w => inTopic(w, topic));
@@ -352,6 +360,7 @@ function updateDueInfo() {
 }
 
 function initFlashcard() {
+  wantWeak = false;
   const topic = document.getElementById('fc-topic').value;
   const mode = document.getElementById('fc-mode').value;
   const words = getFilteredWords(topic, mode);
@@ -413,18 +422,18 @@ function renderFC() {
       <div class="card-inner" id="card-inner">
         <div class="card-face card-front">
           <span class="card-topic-badge ${topicCls}">${topicZh}</span>
-          <div class="card-word">${w.w}</div>
+          <div class="card-word">${esc(w.w)}</div>
           <div class="card-hint">點擊卡片查看答案</div>
-          <button class="speak-btn" onclick="event.stopPropagation();speak('${w.w.replace(/'/g,"\\'")}','en-US')" title="朗讀英文">🔊</button>
+          <button class="speak-btn" onclick="event.stopPropagation();speakWord('${w.id}')" title="朗讀英文">🔊</button>
         </div>
         <div class="card-face card-back">
           <span class="card-topic-badge ${topicCls}">${topicZh}</span>
-          <div class="card-phonetic">${w.ph}</div>
-          <div class="card-pos">${w.pos}</div>
-          <div class="card-meaning">${w.zh}</div>
-          ${w.topic === 'video' ? '' : `<div class="card-example">"${w.ex}"${exSpeakBtn(w)}</div>`}
+          <div class="card-phonetic">${esc(w.ph)}</div>
+          <div class="card-pos">${esc(w.pos)}</div>
+          <div class="card-meaning">${esc(w.zh)}</div>
+          ${w.topic === 'video' ? '' : `<div class="card-example">"${esc(w.ex)}"${exSpeakBtn(w)}</div>`}
           ${videoBackHtml(w)}
-          <button class="speak-btn" onclick="event.stopPropagation();speak('${w.w.replace(/'/g,"\\'")}','en-US')" title="朗讀英文">🔊</button>
+          <button class="speak-btn" onclick="event.stopPropagation();speakWord('${w.id}')" title="朗讀英文">🔊</button>
         </div>
       </div>
     </div>
@@ -556,10 +565,10 @@ function renderQuiz() {
   updateQPbar(QZ.idx, QZ.deck.length);
   el.innerHTML = `
     <div class="quiz-card">
-      <div class="quiz-question">${w.w}</div>
-      <div class="quiz-phonetic">${w.ph} &nbsp; ${w.pos}</div>
+      <div class="quiz-question">${esc(w.w)}</div>
+      <div class="quiz-phonetic">${esc(w.ph)} &nbsp; ${esc(w.pos)}</div>
       <div class="quiz-options">
-        ${options.map((o,i) => `<button class="quiz-option" id="qopt-${i}" data-id="${o.id}" onclick="answerQuiz('${o.id}','${w.id}',${i})">${o.zh}</button>`).join('')}
+        ${options.map((o,i) => `<button class="quiz-option" id="qopt-${i}" data-id="${o.id}" onclick="answerQuiz('${o.id}','${w.id}',${i})">${esc(o.zh)}</button>`).join('')}
       </div>
       <div style="text-align:center;color:var(--text2);font-size:.75rem;margin-top:14px;">按 1～4 鍵快速作答</div>
     </div>
@@ -593,17 +602,17 @@ function answerQuiz(chosen, correct, btnIdx) {
   // 作答後展開解答卡：音標 / 詞性 / 中文 / 例句（highlight 該字）並朗讀，強化記憶
   const w = QZ.deck[QZ.idx];
   const wordRe = new RegExp('\\b' + w.w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + '\\w*', 'gi');
-  const exHtml = (w.ex || '').replace(wordRe, m => `<mark>${m}</mark>`);
+  // 先用控制字元標記、轉義後再換成 <mark>，避免比對到轉義出來的字
+  const exHtml = esc((w.ex || '').replace(wordRe, m => `\u0001${m}\u0002`)).replace(/\u0001/g, '<mark>').replace(/\u0002/g, '</mark>');
   const reveal = document.getElementById('quiz-reveal');
-  const wEsc = w.w.replace(/'/g,"\\'");
   reveal.innerHTML = `
     <div class="qr-top">
-      <span class="qr-word">${w.w}</span>
-      <span class="qr-ph">${w.ph}</span>
-      <span class="qr-pos">${w.pos}</span>
-      <button class="qr-speak" onclick="speak('${wEsc}','en-US')" title="朗讀英文">🔊</button>
+      <span class="qr-word">${esc(w.w)}</span>
+      <span class="qr-ph">${esc(w.ph)}</span>
+      <span class="qr-pos">${esc(w.pos)}</span>
+      <button class="qr-speak" onclick="speakWord('${w.id}')" title="朗讀英文">🔊</button>
     </div>
-    <div class="qr-zh">${w.zh}</div>
+    <div class="qr-zh">${esc(w.zh)}</div>
     <div class="qr-ex">"${exHtml}"${exSpeakBtn(w)}</div>
     <button class="quiz-next-btn" onclick="nextQuiz()">${QZ.idx + 1 >= QZ.deck.length ? '看結果 →' : '下一題 →'}　（空白鍵 / Enter）</button>
   `;
@@ -714,10 +723,10 @@ function renderVocab() {
     : '';
   document.getElementById('vocab-tbody').innerHTML = shown.map(w => `
     <tr>
-      <td><strong>${w.w}</strong><br><small style="color:var(--text2);font-size:.75rem">${w.ex}</small>${exSpeakBtn(w)}</td>
-      <td style="color:var(--primary-light)">${w.ph}</td>
-      <td><span style="font-size:.75rem;background:var(--primary);color:#fff;padding:2px 6px;border-radius:8px">${w.pos}</span></td>
-      <td>${w.zh}</td>
+      <td><strong>${esc(w.w)}</strong><br><small style="color:var(--text2);font-size:.75rem">${esc(w.ex)}</small>${exSpeakBtn(w)}</td>
+      <td style="color:var(--primary-light)">${esc(w.ph)}</td>
+      <td><span style="font-size:.75rem;background:var(--primary);color:#fff;padding:2px 6px;border-radius:8px">${esc(w.pos)}</span></td>
+      <td>${esc(w.zh)}</td>
       <td style="white-space:nowrap">${statusMap[STATE[w.id].status]}</td>
     </tr>
   `).join('') + moreRow;
@@ -728,7 +737,14 @@ restoreDailyLimits();
 initFlashcard();
 renderVocab();
 // 從 Obsidian 弱點清單點「一鍵複習」進來：直接開始弱點字複習
-if (/[?&]review=weak(?:[&=]|$)/.test(location.search)) { try { obsReviewWeak(); } catch(e){} }
+// 參數用完就拿掉，重新整理才不會又重來一輪
+if (/[?&]review=weak(?:[&=]|$)/.test(location.search)) {
+  const q = new URLSearchParams(location.search);
+  q.delete('review');
+  history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
+  if (!startWeakReview()) showImportNote(weakEmptyMsg());
+  wantWeak = true; // 新裝置本機還沒有進度時，等雲端載入後再開始
+}
 
 // 收進影片收藏：學測字庫有、而且已經背過的字排進今天複習。回傳這次新加的字數（之前沒有或之前取消收藏的）
 function mergeVideoItems(items) {
@@ -811,8 +827,8 @@ function updateAuthUI(user) {
   if (!el) return;
   if (user) {
     el.innerHTML = `
-      <span class="auth-name" title="${user.email}">${user.displayName || user.email}</span>
-      ${user.photoURL ? `<img class="auth-avatar" src="${user.photoURL}" alt="">` : ''}
+      <span class="auth-name" title="${esc(user.email)}">${esc(user.displayName || user.email)}</span>
+      ${user.photoURL ? `<img class="auth-avatar" src="${esc(user.photoURL)}" alt="">` : ''}
       <button class="auth-btn" onclick="fbSignOut()">登出</button>
     `;
   } else {
@@ -824,8 +840,17 @@ function updateAuthUI(user) {
 
 async function loadFromFirestore() {
   if (!window._fbUser || !window._fbDb) return;
+  const before = {};
+  WORDS.forEach(w => { before[w.id] = (STATE[w.id] || {}).lastReview || 0; });
   await syncFirestore();
-  initFlashcard();
+  // 等雲端的這段時間可能已經開始練了：練到一半就不重新發牌，只拿掉別台裝置剛複習過的牌
+  if (FC.flipped || FC.idx > 0 || (FC.reviewed && FC.reviewed.size)) {
+    (FC.reviewed || new Set()).forEach(id => { before[id] = (STATE[id] || {}).lastReview || 0; });
+    FC.deck = FlashCore.pruneDeck(FC.deck, FC.idx, before, STATE);
+    updateDueInfo();
+    updatePbar(Math.min(FC.idx, FC.deck.length), FC.deck.length);
+  } else if (wantWeak) startWeakReview();
+  else initFlashcard();
   renderVocab();
 }
 
@@ -982,7 +1007,7 @@ function obsRefresh(){
     ['🔥 連續天數', d.streak + ' 天'],
     ['⚡ 近7日均量', d.pacePerDay.toFixed(1) + ' /天'],
     ['🏁 預估學完', d.etaDate || '—'],
-    ['🔥 目前弱點字數', obsWeakness(99999).length]
+    ['🔥 目前弱點字數', obsWeakness(Infinity).length]
   ];
   el.innerHTML = rows.map(r=>`<div class="obs-row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('');
 }
@@ -1012,7 +1037,7 @@ function obsBuildData(){
 
 function obsWeakness(limit){
   return WORDS.map(w=>({w, s:STATE[w.id]}))
-    .filter(x=> x.s && x.s.status!=='new' && ((x.s.lapses||0)>0 || x.s.difficulty>=6.5))
+    .filter(x=> FlashCore.isWeak(x.s))
     .sort((a,b)=> (b.s.lapses||0)-(a.s.lapses||0) || b.s.difficulty-a.s.difficulty)
     .slice(0, limit||100);
 }
@@ -1038,13 +1063,16 @@ function obsWeaknessMd(){
   }).join('\n') + '\n';
 }
 
-// 一鍵把弱點字加入今日複習：設為立即到期，並馬上開始一輪只含弱點字的閃卡
-function obsReviewWeak(){
-  const list = obsWeakness(100);
-  if (!list.length){ try{ obsStatus('🎉 目前沒有明顯弱點，繼續保持！','ok'); }catch(e){} return 0; }
+// 一鍵把弱點字加入今日複習：還沒到期的提前到今天，並馬上開始一輪只含弱點字的閃卡。
+// 今天已經練過的不再拉回來，否則剛排好的下次複習日會被蓋掉
+function startWeakReview(){
+  const today = getDateStr();
+  const list = obsWeakness(Infinity).filter(x => !x.s.lastReview || getDateStr(new Date(x.s.lastReview)) !== today).slice(0, 100);
+  if (!list.length) return 0;
   const now = Date.now();
-  list.forEach(x=>{ if (STATE[x.w.id]) STATE[x.w.id].due = now - 1000; });
+  list.forEach(x=>{ if (x.s.due > now) x.s.due = now - 1000; });
   try { saveState(); } catch(e){}
+  wantWeak = true;
   FC.deck = list.map(x=>x.w);
   FC.idx = 0; FC.flipped = false; FC.hardCards = []; FC.reviewed = new Set(); FC.undo = null;
   document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));
@@ -1054,30 +1082,47 @@ function obsReviewWeak(){
   renderFC();
   return list.length;
 }
+function weakEmptyMsg(){
+  return obsWeakness(1).length ? '✅ 今天的弱點字都練過了，明天再來' : '🎉 目前沒有明顯弱點，繼續保持！';
+}
+function obsReviewWeak(){
+  const n = startWeakReview();
+  if (!n) obsStatus(weakEmptyMsg(), 'ok');
+  return n;
+}
 
 function obsStatus(msg, cls){ const el=document.getElementById('obs-status'); el.className='obs-status '+(cls||''); el.textContent=msg; }
 function obsVault(){ const v=(obsCfg().vault||'').trim(); if(!v) obsStatus('⚠️ 請先填 Vault 名稱','warn'); return v; }
-function obsURI(params){ return 'obsidian://adv-uri?'+Object.entries(params).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&'); }
+// 用 Obsidian 內建的連結（obsidian://new、obsidian://daily），不需要外掛
+function obsURI(action, params){ return 'obsidian://'+action+'?'+Object.entries(params).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&'); }
 function obsOpen(uri){ const a=document.createElement('a'); a.href=uri; document.body.appendChild(a); a.click(); a.remove(); }
+const OBS_URI_MAX = 2000; // 太長的連結可能開不起來，改請 Obsidian 讀剪貼簿
+
+// 網頁無法得知 Obsidian 有沒有真的寫入，所以只說「已送出」，並告訴使用者怎麼確認
+function obsSentMsg(note, vault){ return `📨 已送出。Obsidian 應該會打開「${note}」；沒有的話，請確認 vault 名稱「${vault}」正確`; }
 
 function obsWriteDaily(){
   const vault=obsVault(); if(!vault) return;
-  const p={ vault, data:'\n'+obsDailyMd(), mode:'append' };
+  const p={ vault, content:obsDailyMd(), append:'true', spacing:'newline' };
   const fmt=(obsCfg().daily||'').trim();
-  if (fmt) p.filepath = fmt.replace('{{date}}', getDateStr()).replace(/\.md$/,'')+'.md';
-  else p.daily='true';
-  obsOpen(obsURI(p)); obsStatus('✅ 已送到每日筆記（Obsidian 會跳出確認）','ok');
+  if (fmt) obsOpen(obsURI('new', { ...p, file:fmt.replace('{{date}}', getDateStr()).replace(/\.md$/,'') }));
+  else obsOpen(obsURI('daily', p));
+  obsStatus(obsSentMsg('今天的每日筆記', vault)+(fmt?'':'，並已開啟核心外掛「每日筆記」'),'ok');
 }
-function obsWriteDashboard(){
+async function obsOverwrite(note, md){
   const vault=obsVault(); if(!vault) return;
-  obsOpen(obsURI({ vault, filepath:'英文閃卡/進度資料.md', data:obsDashboardMd(), mode:'overwrite' }));
-  obsStatus('✅ 已更新規劃資料 → 打開 Dashboard 查看','ok');
+  const p={ vault, file:'英文閃卡/'+note, overwrite:'true' };
+  let uri=obsURI('new', { ...p, content:md });
+  if (uri.length>OBS_URI_MAX) {
+    try { await navigator.clipboard.writeText(md); }
+    catch(e){ obsStatus('⚠️ 內容太長，需要用剪貼簿，但瀏覽器不允許。請改用瀏覽器直接開啟 App 再按一次','warn'); return; }
+    uri=obsURI('new', { ...p, clipboard:'true' });
+  }
+  obsOpen(uri);
+  obsStatus(obsSentMsg(note, vault),'ok');
 }
-function obsWriteWeakness(){
-  const vault=obsVault(); if(!vault) return;
-  obsOpen(obsURI({ vault, filepath:'英文閃卡/弱點清單.md', data:obsWeaknessMd(), mode:'overwrite' }));
-  obsStatus('✅ 已更新弱點清單','ok');
-}
+function obsWriteDashboard(){ return obsOverwrite('進度資料', obsDashboardMd()); }
+function obsWriteWeakness(){ return obsOverwrite('弱點清單', obsWeaknessMd()); }
 async function obsCopyAll(){
   const text = `# ① 每日筆記：貼這一行\n${obsDailyMd()}\n\n# ② 英文閃卡/進度資料.md：整檔換成這個\n${obsDashboardMd()}\n\n# ③ 英文閃卡/弱點清單.md：整檔換成這個\n${obsWeaknessMd()}`;
   try { await navigator.clipboard.writeText(text); obsStatus('✅ 已複製全部 Markdown，到 Obsidian 對應筆記貼上','ok'); }

@@ -197,3 +197,78 @@ test('mergeEntry: newer fields win, examples union per video (max 3, newest firs
   const v = core.mergeVideo([{ id: 'a', at: 2, zh: 'new' }, { id: 'b', at: 1 }], [{ id: 'a', at: 1, zh: 'old' }, { id: 'c', at: 3 }, null]);
   assert.deepEqual(v.map((e) => e.id + (e.zh || '')), ['b', 'anew', 'c']);
 });
+
+// ---------- 2026-12-25 審查後的修正 ----------
+
+const fullCard = (o) => Object.assign({ stability: 3.7145, difficulty: 5.1618, due: 1795700000000, reps: 2, lapses: 0, status: 'learning', lastReview: 1795600000000, modifiedAt: 1795600000000, firstSeen: '2026-11-20' }, o);
+
+test('packState/unpackState keep every field, streak and legacy cards', () => {
+  const state = {
+    a: fullCard(), b: fullCard({ status: 'mastered', stability: 30.5 }),
+    undone: { stability: 0, difficulty: 5, due: 0, reps: 0, lapses: 0, status: 'new', lastReview: 0, modifiedAt: 5 },
+    noModified: { stability: 1, difficulty: 5, due: 9, reps: 1, lapses: 0, status: 'learning', lastReview: 3 },
+    legacy: { ef: 2.5, interval: 4, due: 9, reps: 1, status: 'learning' },
+    _streak: { last: '2026-12-25', count: 3, week: { '2026-12-25': 7 } }
+  };
+  assert.deepEqual(core.unpackState(core.packState(state)), state);
+});
+
+test('whole vocabulary fits in one Firestore document', () => {
+  const state = {};
+  for (let i = 0; i < 6500; i++) state['some_long_word_' + i] = fullCard({ stability: 12.34567891, difficulty: 5.12345678 });
+  assert.ok(Buffer.byteLength(core.packState(state)) < 900000);
+});
+
+test('readCloud reads old and new formats, merges both, refuses unknown data', () => {
+  assert.deepEqual(core.readCloud(null), {});
+  assert.deepEqual(core.readCloud({ state: { a: fullCard() } }), { a: fullCard() });
+  const both = core.readCloud({ packed: core.packState({ a: fullCard(), b: fullCard() }), state: { a: fullCard({ modifiedAt: 1795600000001, reps: 3 }) } });
+  assert.equal(both.a.reps, 3);
+  assert.ok(both.b);
+  assert.throws(() => core.readCloud({ packed: '{"v":99}' }));
+  assert.throws(() => core.readCloud({ packed: 'broken' }));
+});
+
+test('migrateIds moves progress of the glued words, keeps newer progress, is idempotent', () => {
+  const once = core.migrateIds({ acknowledge_ment__adopt: fullCard({ reps: 4 }), congressman__consumption: fullCard(), spokesman__stance: { status: 'new', reps: 0 }, x: fullCard() });
+  assert.equal(once.acknowledge_ment_.reps, 4);
+  assert.equal(once.adopt.reps, 4);
+  assert.notEqual(once.adopt, once.acknowledge_ment_);
+  assert.ok(once.consumption && !once.congressman && !once.stance);
+  assert.deepEqual(Object.keys(once).filter((k) => k.includes('__')), []);
+  assert.deepEqual(core.migrateIds(once), once);
+  const merged = core.mergeStates({ adopt: fullCard({ reps: 9, modifiedAt: 1795600000009 }) }, { acknowledge_ment__adopt: fullCard({ reps: 4 }) });
+  assert.equal(merged.adopt.reps, 9);
+});
+
+test('mergeStates: equal reviews take the earlier due, from either side', () => {
+  const early = fullCard({ due: 5 });
+  assert.equal(core.mergeStates({ a: early }, { a: fullCard() }).a.due, 5);
+  assert.equal(core.mergeStates({ a: fullCard() }, { a: early }).a.due, 5);
+});
+
+test('isWeak drops mastered words and takes them back when forgotten', () => {
+  assert.ok(core.isWeak(fullCard({ lapses: 1 })));
+  assert.ok(core.isWeak(fullCard({ difficulty: 7 })));
+  assert.ok(!core.isWeak(fullCard()));
+  assert.ok(!core.isWeak(fullCard({ lapses: 3, status: 'mastered' })));
+  assert.ok(!core.isWeak(undefined));
+});
+
+test('pruneDeck removes only upcoming cards reviewed elsewhere', () => {
+  const deck = ['a', 'b', 'c', 'd'].map((id) => ({ id }));
+  const out = core.pruneDeck(deck, 1, { a: 1, b: 1, c: 1 }, { a: { lastReview: 2 }, b: { lastReview: 2 }, c: { lastReview: 2 }, d: {} });
+  assert.deepEqual(out.map((w) => w.id), ['a', 'b', 'd']);
+});
+
+test('escapeHtml neutralises markup and quotes', () => {
+  assert.equal(core.escapeHtml(`<a b="c">'&#39;`), '&lt;a b=&quot;c&quot;&gt;&#39;&amp;#39;');
+});
+
+test('vocabulary: ids unique, no glued or leftover rows', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'words.js'), 'utf8');
+  const words = new Function(src + ';return WORDS')();
+  assert.equal(new Set(words.map((w) => w.id)).size, words.length);
+  assert.deepEqual(words.filter((w) => /\s|\/$/.test(w.w) || w.w === 'n').map((w) => w.w), []);
+  for (const w of ['acknowledge(ment)', 'adopt', 'allergic', 'congressman', 'consumption', 'spokesman', 'stance', 'starvation']) assert.ok(words.some((x) => x.w === w), w);
+});

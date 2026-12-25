@@ -1,7 +1,7 @@
 {
   "name": "英文閃卡學習系統 FlashLearn",
   "short_name": "FlashLearn",
-  "description": "CEEC 大考中心 5981 字・FSRS 間隔重複・測驗・進度追蹤",
+  "description": "CEEC 大考中心 5985 字・FSRS 間隔重複・測驗・進度追蹤",
   "start_url": "./flashcard_system.html",
   "scope": "./",
   "display": "standalone",

@@ -47,9 +47,100 @@
     };
   }
 
+  // 2026-12-25：字庫有 5 筆是兩個字黏在一起，拆開後把原本的進度搬到新的 id。
+  // congressman 不列：原卡片沒有它的中文，等於沒學過
+  const SPLIT_IDS = {
+    acknowledge_ment__adopt: ['acknowledge_ment_', 'adopt'],
+    afterward_afterwards_allergic: ['afterward_afterwards', 'allergic'],
+    congressman__consumption: ['consumption'],
+    spokesman__stance: ['spokesman', 'stance'],
+    sportsman_sportswoma_starvation: ['sportsman_sportswoman', 'starvation']
+  };
+  // 舊裝置、舊備份、雲端都可能還有舊 id，所以每次合併都做；重複做結果不變
+  function migrateIds(state) {
+    const s = state || {};
+    const olds = Object.keys(SPLIT_IDS).filter((id) => s[id]);
+    if (!olds.length) return s;
+    const out = Object.assign({}, s);
+    for (const old of olds) {
+      const card = out[old];
+      delete out[old];
+      if (card.status === 'new' && !card.modifiedAt) continue;
+      for (const id of SPLIT_IDS[old]) out[id] = Object.assign({}, out[id] ? pickCard(out[id], card) : card);
+    }
+    return out;
+  }
+
+  // 同一張卡兩份紀錄取哪一份：最後修改的優先，其次複習次數多的；
+  // 都一樣時取比較早到期的（「加入今日複習」只動 due，不算一次複習）
+  function pickCard(a, b) {
+    // modifiedAt 涵蓋復原評分：lastReview 會倒退，但這仍是最新的修改
+    const revA = a.modifiedAt || a.lastReview || 0;
+    const revB = b.modifiedAt || b.lastReview || 0;
+    if (revA !== revB) return revB > revA ? b : a;
+    if ((a.reps || 0) !== (b.reps || 0)) return (b.reps || 0) > (a.reps || 0) ? b : a;
+    return (b.due || 0) < (a.due || 0) ? b : a;
+  }
+
+  // 雲端存檔格式：整份進度壓成一個字串。原本每個字是一個 map，每個欄位都會被 Firestore 建索引，
+  // 一個字約 20 筆，背到約 2000 字就會碰到每份文件 40000 筆的上限而無法同步
+  const PACK_KEYS = ['stability', 'difficulty', 'due', 'reps', 'lapses', 'status', 'lastReview', 'modifiedAt', 'firstSeen'];
+  const PACK_STATUS = ['new', 'learning', 'mastered'];
+  const round4 = (x) => (typeof x === 'number' ? Math.round(x * 1e4) / 1e4 : x);
+  function packState(state) {
+    const cards = {};
+    const other = {};
+    const s = state || {};
+    for (const id of Object.keys(s)) {
+      const c = s[id];
+      const simple = c && id !== '_streak' && PACK_STATUS.includes(c.status) && Object.keys(c).every((k) => PACK_KEYS.includes(k));
+      if (!simple) { other[id] = c; continue; }  // 連續天數、舊版 SM-2 卡片等原樣保留
+      const row = PACK_KEYS.map((k) => (c[k] === undefined ? null : c[k]));
+      row[0] = round4(row[0]);
+      row[1] = round4(row[1]);
+      row[5] = PACK_STATUS.indexOf(c.status);
+      while (row.length && row[row.length - 1] === null) row.pop();
+      cards[id] = row;
+    }
+    return JSON.stringify({ v: 1, cards, other });
+  }
+  // 讀不懂就丟錯誤（同步會停下來提示），不可以當成空的，否則會把雲端蓋掉
+  function unpackState(text) {
+    const data = JSON.parse(text);
+    if (!data || data.v !== 1 || !data.cards || !data.other) throw new Error('Unknown cloud format');
+    const out = Object.assign({}, data.other);
+    for (const id of Object.keys(data.cards)) {
+      const card = {};
+      data.cards[id].forEach((x, i) => { if (x !== null) card[PACK_KEYS[i]] = i === 5 ? PACK_STATUS[x] : x; });
+      out[id] = card;
+    }
+    return out;
+  }
+  // 雲端文件 → 進度。舊版 App 寫的是 state（map），兩種都有就合併
+  function readCloud(data) {
+    const d = data || {};
+    const packed = d.packed ? unpackState(d.packed) : {};
+    return d.state ? mergeStates(packed, d.state) : packed;
+  }
+
+  // 雲端進度載入後，牌組裡還沒看到的牌若已在別台裝置複習過就拿掉；看過的和正在看的不動。
+  // before：同步前每個 id 的 lastReview
+  function pruneDeck(deck, idx, before, state) {
+    return deck.filter((w, i) => i <= idx || ((state[w.id] || {}).lastReview || 0) === (before[w.id] || 0));
+  }
+
+  // 弱點：還沒熟悉，而且答錯過或難度偏高。變成「已熟悉」就離開，之後忘記了會再回來
+  function isWeak(card) {
+    return !!card && card.status === 'learning' && ((card.lapses || 0) > 0 || card.difficulty >= 6.5);
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
   function mergeStates(local, remote) {
-    const l = local || {};
-    const r = remote || {};
+    const l = migrateIds(local);
+    const r = migrateIds(remote);
     const merged = {};
 
     const keys = new Set([...Object.keys(l), ...Object.keys(r)]);
@@ -117,22 +208,7 @@
         } else if (!cardL && cardR) {
           merged[key] = Object.assign({}, cardR);
         } else if (cardL && cardR) {
-          // modifiedAt 涵蓋復原評分：lastReview 會倒退，但這仍是最新的修改
-          const revL = cardL.modifiedAt || cardL.lastReview || 0;
-          const revR = cardR.modifiedAt || cardR.lastReview || 0;
-          if (revR > revL) {
-            merged[key] = Object.assign({}, cardR);
-          } else if (revL > revR) {
-            merged[key] = Object.assign({}, cardL);
-          } else {
-            const repsL = cardL.reps || 0;
-            const repsR = cardR.reps || 0;
-            if (repsR > repsL) {
-              merged[key] = Object.assign({}, cardR);
-            } else {
-              merged[key] = Object.assign({}, cardL);
-            }
-          }
+          merged[key] = Object.assign({}, pickCard(cardL, cardR));
         }
       }
     }
@@ -324,7 +400,7 @@
   function mergeVideo(local, remote) {
     const m = new Map();
     for (const e of [...(Array.isArray(remote) ? remote : []), ...(Array.isArray(local) ? local : [])]) {
-      if (!e || typeof e.id !== 'string') continue;
+      if (!e || typeof e.id !== 'string' || !/^[a-z0-9_]+$/.test(e.id)) continue;
       m.set(e.id, mergeEntry(m.get(e.id), e));
     }
     return [...m.values()].sort((a, b) => (a.first || a.at || 0) - (b.first || b.at || 0));
@@ -344,6 +420,13 @@
     quizRating: quizRating,
     applyReview: applyReview,
     mergeStates: mergeStates,
+    migrateIds: migrateIds,
+    packState: packState,
+    unpackState: unpackState,
+    readCloud: readCloud,
+    pruneDeck: pruneDeck,
+    isWeak: isWeak,
+    escapeHtml: escapeHtml,
     compactForSync: compactForSync,
     fuzzInterval: fuzzInterval,
     dailyCounts: dailyCounts,

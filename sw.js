@@ -1,5 +1,6 @@
 // FlashLearn Service Worker — 離線可用
-const CACHE = 'flashlearn-v3';
+const PREFIX = 'flashlearn-';
+const CACHE = PREFIX + 'v4';
 const CORE = [
   './',
   './index.html',
@@ -22,7 +23,8 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      // 同網域還有其他 App（行程規劃、健身…），只清自己的舊快取
+      .then(keys => Promise.all(keys.filter(k => k.startsWith(PREFIX) && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
